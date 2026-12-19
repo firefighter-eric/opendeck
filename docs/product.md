@@ -10,11 +10,11 @@ OpenDeck 优先服务在本机或远程服务器上训练模型、检查数据�
 
 | 阶段 | 使用场景 | 验收重点 |
 | --- | --- | --- |
-| 首批 · Linux 和 macOS | 分别在两种系统上独立启动，使用本机 Chrome 访问 | 无需 SSH 或 Herdr。浏览 JSONL、打开关联媒体、编辑保存、操作终端，重启或升级 Web 服务后接回原任务 |
+| 首批 · macOS 优先，Linux 跟进 | 分别在两种系统上独立启动，使用本机 Chrome 访问 | 无需 SSH 或 Herdr。浏览 JSONL、打开关联媒体、编辑保存、操作终端，重启或升级 Web 服务后接回原任务 |
 | 首批 · 跨系统访问 | 在 Mac 上用 Chrome 经 SSH 访问 Linux GPU 服务器 | 只转发一个端口，文件路径、shell 和 CLI 登录状态来自 Linux。浏览器关闭或 SSH 断开后，服务器上的任务继续运行 |
 | 后续 · Windows | 用 Windows 浏览器访问已有主机，在 WSL2 中运行 Linux 版，在 Windows 上原生运行 | 三种场景分别记录结果。原生版也要通过本机文件、终端和升级验收 |
 
-首批以 Chrome 验收，Safari、Firefox 和 Edge 的兼容性另测。第三方 CLI 按主机系统和实际安装版本单独验证。未安装某个 CLI 时，普通终端和数据浏览仍可使用。
+当前先用 Mac 和本机 Chrome 验收。Linux 的 Docker 回归只覆盖容器内进程和接口，单独跟踪真实主机与 SSH 验收。Safari、Firefox 和 Edge 的兼容性另测。第三方 CLI 按主机系统和实际安装版本单独验证。未安装某个 CLI 时，普通终端和数据浏览仍可使用。
 
 ## 核心工作流
 

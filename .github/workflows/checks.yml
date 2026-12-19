@@ -1,0 +1,64 @@
+name: OpenDeck checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: macOS · build and exercise workspace
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup component add rustfmt clippy
+      - run: npm ci --prefix web --no-fund --no-audit
+      - run: npm --prefix web test && npm --prefix web run build
+      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release
+      - run: node web/tests/workspace.mjs target/release/opendeck
+      - run: node web/tests/proxy.mjs target/release/opendeck
+      - run: tar -czf opendeck-macos-$(uname -m).tar.gz -C target/release opendeck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opendeck-macos
+          path: opendeck-macos-*.tar.gz
+          retention-days: 7
+  container:
+    name: Linux · Docker regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the same Debian binary on Debian and Ubuntu
+        run: bash scripts/verify-linux.sh
+      - name: Archive the tested Linux binary
+        run: |
+          image=$(docker create opendeck-runtime)
+          docker cp "$image:/usr/local/bin/opendeck" "$RUNNER_TEMP/opendeck"
+          docker rm "$image"
+          sha256sum "$RUNNER_TEMP/opendeck"
+          tar -czf opendeck-linux-$(uname -m).tar.gz -C "$RUNNER_TEMP" opendeck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opendeck-linux
+          path: opendeck-linux-*.tar.gz
+          retention-days: 7

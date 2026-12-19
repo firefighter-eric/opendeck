@@ -4,7 +4,22 @@
 
 OpenDeck 是面向算法工程师的跨平台、自托管 Web 工作台，也适合日常开发和多媒体制作。用浏览器查看本机或远程服务器上的数据、文档和媒体，在同一页操作终端和 AI Agent。
 
-> **项目状态**　目前只有设计文档和开发计划，尚无可运行版本。已确定采用 Rust、React + TypeScript 和双进程架构。
+> **首个可运行版本**　优先在 Apple Silicon Mac 上使用。Rust 可执行文件内嵌 React + TypeScript 前端，另一个独立进程维持终端。Linux 持续运行 Docker 回归。Windows 适配见 [TODO](TODO.md)。
+
+## 在 Mac 上开始
+
+从仓库根目录构建，开发机需要 Node.js 24、稳定版 Rust 和系统编译工具。
+
+```sh
+npm ci --prefix web
+npm --prefix web run build
+cargo build --locked --release
+./target/release/opendeck serve .
+```
+
+用 Chrome 打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，在同一主机的另一个终端运行 `./target/release/opendeck approve CODE`，将 `CODE` 换成自己浏览器显示的配对码。如果使用 CI 中的 macOS 压缩包，解压后直接运行 `./opendeck serve /path/to/project` 和 `./opendeck approve CODE`。
+
+终端拥有启动用户的系统权限。只授权自己的浏览器，用普通账号打开可信项目。详见[运行与升级指南](docs/guide.md)和[验证记录](docs/verification.md)。
 
 ## 一天里的三个场景
 
@@ -12,11 +27,11 @@ OpenDeck 是面向算法工程师的跨平台、自托管 Web 工作台，也适
 - 阅读带相对路径图片的 Markdown，从终端输出直接打开新成片，拖到第 42 秒看字幕，再回到原会话提出修改意见。
 - 在大标签页里运行 Herdr，或直接使用 Claude Code、Codex、OpenCode 和普通 shell。关闭浏览器或更新 OpenDeck，运行中的 Agent 继续工作。
 
-最大的区域留给当前内容。左侧按需展开文件树，右侧一次显示一个真实终端，底部终端可折叠。后台任务等待确认时只提醒，不抢焦点。
+最大的区域留给当前内容。左侧按需展开文件树，右侧一次显示一个真实终端，底部终端可折叠。会话列表显示退出、响铃和程序明确报告的状态。
 
 ## 部署目标
 
-**从第一版起按跨平台设计，首批在 Linux 和 macOS 上原生运行，后续适配 Windows。** 计划按操作系统和 CPU 架构分别发布单个可执行文件，统一用 `opendeck serve` 启动 Web 服务和独立的会话守护进程。
+每个操作系统与 CPU 架构独立构建，统一用 `opendeck serve` 启动 Web 服务和独立的会话守护进程。
 
 - **本机使用**　直接在 Linux 或 Mac 上启动，用同一台电脑的浏览器打开本地地址，无需 SSH。
 - **远程使用**　例如从 Mac 用 Chrome 访问 Linux GPU 服务器。服务默认只监听主机回环地址，通过 SSH 转发一个端口即可，浏览器所在的电脑无需安装 OpenDeck。
