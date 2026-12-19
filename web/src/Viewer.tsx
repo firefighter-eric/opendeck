@@ -42,7 +42,7 @@ type Stat = { version: string; size: number }
 type Doc = Stat & { text: string; start: number; end: number; complete: boolean; editable: boolean }
 type Mode = 'Preview' | 'Source' | 'Diff' | 'Compare'
 
-function Media({
+export function Media({
   src,
   path,
   visible,

@@ -1,0 +1,78 @@
+.peek-row {
+  position: relative;
+}
+.peek-row > .icon {
+  position: absolute;
+  background: white;
+  right: 3px;
+  top: 2px;
+  border: 1px solid var(--line);
+  opacity: 0;
+  pointer-events: none;
+}
+.peek-row:hover > .icon,
+.peek-row:focus-within > .icon {
+  opacity: 1;
+  pointer-events: auto;
+}
+.peek-row > .icon:hover {
+  color: var(--accent);
+  background: var(--select);
+}
+.quick-look {
+  width: min(1080px, 94vw);
+  height: min(820px, 88dvh);
+  border: 1px solid var(--line);
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 16px 65px #16132c38;
+  border-radius: 14px;
+  padding: 0;
+  outline: 0;
+}
+.quick-look[open] {
+  display: flex;
+  flex-direction: column;
+}
+.quick-look::backdrop {
+  background: #17172950;
+}
+.quick-look header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.quick-look header strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-look header .subtle {
+  margin: 0;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+.quick-look .media {
+  min-height: 0;
+}
+@media (hover: none) {
+  .peek-row > .icon {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 520px) {
+  .quick-look header {
+    padding: 7px;
+    gap: 2px;
+  }
+  .quick-look header .secondary {
+    padding: 5px;
+  }
+  .quick-look header .secondary svg {
+    display: none;
+  }
+}
