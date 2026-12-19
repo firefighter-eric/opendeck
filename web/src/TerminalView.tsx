@@ -188,11 +188,18 @@ export default function TerminalView({
     })
     // Mark changes in the xterm write queue so they follow scrollback and reflow.
     const dirs: { marker: IMarker; base?: string }[] = []
-    function markDirectory(base?: string) {
+    let cleared = false
+    function markDirectory(base?: string, offset = 0) {
       if (term.buffer.active.type !== 'normal') return
       if (dirs.length >= 512) dirs.shift()?.marker.dispose()
-      dirs.push({ marker: term.registerMarker(), base })
+      dirs.push({ marker: term.registerMarker(offset), base })
     }
+    // A full display erase (clear / Ctrl+L) removes viewport markers but
+    // leaves the shell in the same directory. Let xterm perform the erase.
+    term.parser.registerCsiHandler({ final: 'J' }, ([mode]) => {
+      if (mode === 2 && term.buffer.active.type === 'normal') cleared = true
+      return false
+    })
     term.parser.registerOscHandler(7, (raw) => {
       if (term.buffer.active.type !== 'normal') return false
       markDirectory(fileURI(raw))
@@ -245,6 +252,7 @@ export default function TerminalView({
         if (m.gap) setGap(true)
         if (m.reset) {
           dirs.length = 0
+          cleared = false
           term.reset()
           term.resize(m.size[1], m.size[0])
         }
@@ -258,6 +266,11 @@ export default function TerminalView({
         }
         term.write(data, () => {
           if (stopped || socket !== ws) return
+          if (cleared) {
+            cleared = false
+            const last = dirs.at(-1)
+            if (last?.marker.isDisposed) markDirectory(last.base, -term.buffer.active.cursorY)
+          }
           connecting = false
           if (gained && writable) {
             resize()
