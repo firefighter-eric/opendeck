@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { Terminal, type ILink, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
@@ -17,6 +17,8 @@ import { Icon } from './ui'
 import { fileURI, followsLink, linkModifier, terminalLinks } from './terminalLinks'
 import TerminalFile, { type FilePrompt } from './TerminalFile'
 
+import type { TerminalInput } from './reference'
+
 function useLatest<T>(value: T) {
   const ref = useRef(value)
   useEffect(() => {
@@ -27,6 +29,7 @@ function useLatest<T>(value: T) {
 export default function TerminalView({
   project,
   session,
+  input,
   open,
   openDirectory,
   place,
@@ -36,6 +39,7 @@ export default function TerminalView({
 }: {
   project: Project
   session: TerminalSession
+  input: RefObject<TerminalInput | null>
   open: OpenFile
   openDirectory: (path: string, external: boolean) => void
   place: Place
@@ -161,6 +165,18 @@ export default function TerminalView({
     const send = (p: object) => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(p))
     }
+    const endpoint: TerminalInput = {
+      sessionId: session.id,
+      paste(text) {
+        if (!writable || connecting || stopped || socket?.readyState !== WebSocket.OPEN) return false
+        term.paste(text)
+        requestAnimationFrame(() => {
+          if (input.current === endpoint) term.focus()
+        })
+        return true
+      },
+    }
+    input.current = endpoint
     claim.current = () => send({ op: 'claim' })
     const resize = () => {
       if (!writable || !el.current?.clientWidth || !el.current.clientHeight) return
@@ -284,6 +300,7 @@ export default function TerminalView({
     }
     connect()
     return () => {
+      if (input.current === endpoint) input.current = null
       stopped = true
       request.current?.abort()
       window.removeEventListener('keydown', decorate, true)
@@ -296,7 +313,7 @@ export default function TerminalView({
       terminal.current = null
       term.dispose()
     }
-  }, [session.id, project.id, locate])
+  }, [session.id, project.id, locate, input])
   return (
     <div className="terminal-view">
       <div className="term-heading">

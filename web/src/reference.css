@@ -1,0 +1,49 @@
+.reference-dialog {
+  width: min(520px, 94vw);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  color: var(--ink);
+  box-shadow: 0 16px 64px #16132c30;
+}
+.reference-dialog::backdrop {
+  background: #17172944;
+}
+.reference-dialog header,
+.reference-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.reference-dialog header > svg {
+  color: var(--accent);
+}
+.reference-dialog h2 {
+  flex: 1;
+}
+.reference-dialog textarea {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 13px/1.55 var(--mono);
+  width: 100%;
+  margin: 14px 0 6px;
+  resize: vertical;
+  max-height: 42dvh;
+  color: inherit;
+  outline-color: var(--accent);
+}
+.reference-dialog p {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.reference-dialog p[role='status'] {
+  color: var(--accent);
+  margin-top: 8px;
+}
+.reference-dialog footer {
+  margin-top: 16px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}

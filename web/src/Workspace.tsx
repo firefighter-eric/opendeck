@@ -33,6 +33,8 @@ import { Brand, Icon, Menu, Presets, Loading, Resize, ErrorNote } from './ui'
 import Explorer from './Explorer'
 import { WorkspacePicker, type PickerView, type Choose } from './WorkspacePicker'
 import Viewer from './Viewer'
+import ReferenceDialog, { type Draft } from './ReferenceDialog'
+import { describeReference, type ReferenceAction, type TerminalInput } from './reference'
 const TerminalView = lazy(() => import('./TerminalView'))
 const Dataset = lazy(() => import('./Dataset'))
 type Tab = { path: string; object: boolean; preview?: Project }
@@ -75,6 +77,8 @@ export default function Workspace({
     [selected, pick] = useState(stored.session)
   const session = sessions.find((s) => s.id === selected)
   const alerts = sessions.filter((s) => s.bell && s.exit === null).length
+  const terminalInput = useRef<TerminalInput | null>(null)
+  const [draft, setDraft] = useState<Draft>()
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [offline, setOffline] = useState(false)
@@ -272,6 +276,7 @@ export default function Workspace({
         <TerminalView
           key={session.id}
           session={session}
+          input={terminalInput}
           project={project}
           open={open}
           openDirectory={openDirectory}
@@ -296,6 +301,9 @@ export default function Workspace({
   const rightSize = dim(layout.right, 286, Math.min(760, width * 0.47))
   return (
     <div className="workspace">
+      {draft && (
+        <ReferenceDialog draft={draft} input={terminalInput} close={() => setDraft(undefined)} />
+      )}
       <header className="appbar">
         <Brand />
         <i className="divider" />
@@ -428,6 +436,15 @@ export default function Workspace({
               const fileProject = t.preview ?? project
               const id = key(t),
                 here = active === id && !main
+              const reference: ReferenceAction = (at) => {
+                const target =
+                  visible &&
+                  (place === 'bottom' || (place === 'right' && right)) &&
+                  session?.exit === null
+                    ? session
+                    : undefined
+                setDraft({ text: describeReference(fileProject.root, t.path, t.object, at), target })
+              }
               // Open restored files on demand. Retain drafts and the most recent working set.
               if (active !== id && !visited.current.includes(id) && !dirty.includes(id)) return null
               return (
@@ -440,6 +457,7 @@ export default function Workspace({
                   <Suspense fallback={<Loading />}>
                     {isDataset(t.path) || t.object ? (
                       <Dataset
+                        reference={reference}
                         source={{ project: fileProject.id, path: t.path, object: t.object }}
                         root={fileProject.root}
                         open={t.preview ? undefined : open}
@@ -447,6 +465,7 @@ export default function Workspace({
                       />
                     ) : (
                       <Viewer
+                        reference={reference}
                         project={fileProject}
                         path={t.path}
                         open={t.preview ? undefined : open}
