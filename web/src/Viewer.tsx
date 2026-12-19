@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   Download,
+  Columns2,
   RefreshCw,
   Save,
   ZoomIn,
@@ -30,6 +31,8 @@ import type { ReferenceAction } from './reference'
 import type { ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { Fields } from './Fields'
 import { ErrorNote, Icon, Loading } from './ui'
+import { kind } from './mediaPair'
+const MediaCompare = lazy(() => import('./MediaCompare'))
 const Markdown = lazy(() => import('./Markdown'))
 const Editor = lazy(() => import('./Editor'))
 const Pdf = lazy(() => import('./Pdf'))
@@ -41,6 +44,7 @@ type Props = {
   open?: OpenFile
   dirty: (v: boolean) => void
   reference: ReferenceAction
+  opened: string[]
 }
 type Stat = { version: string; size: number }
 type Doc = Stat & { text: string; start: number; end: number; complete: boolean; editable: boolean }
@@ -147,7 +151,8 @@ function JsonDocument({
   }
 }
 
-export default function Viewer({ path, project, visible, open, dirty, reference }: Props) {
+export default function Viewer({ path, project, visible, open, dirty, reference, opened }: Props) {
+  const [compareAt, setCompareAt] = useState<number>()
   const viewer = useRef<HTMLDivElement>(null)
   const editor = useRef<ReactCodeMirrorRef>(null)
   const ext = extension(path),
@@ -336,6 +341,19 @@ export default function Viewer({ path, project, visible, open, dirty, reference 
             {saving ? 'Saving…' : 'Save'}
           </button>
         )}
+        {open && kind(path) && (
+          <Icon
+            label="Compare media"
+            disabled={!stat}
+            onClick={() => {
+              const video = viewer.current?.querySelector('video')
+              video?.pause()
+              setCompareAt(video?.currentTime ?? 0)
+            }}
+          >
+            <Columns2 />
+          </Icon>
+        )}
         <ReferenceButton
           onClick={() => {
             const state = editor.current?.view?.state
@@ -356,6 +374,18 @@ export default function Viewer({ path, project, visible, open, dirty, reference 
           <Download />
         </a>
       </div>
+      {visible && compareAt !== undefined && (
+        <Suspense fallback={<Loading />}>
+          <MediaCompare
+            firstSrc={src}
+            project={project.id}
+            path={path}
+            opened={opened}
+            start={compareAt}
+            close={() => setCompareAt(undefined)}
+          />
+        </Suspense>
+      )}
       {changed && (
         <div className="note">
           <span>File changed on disk</span>

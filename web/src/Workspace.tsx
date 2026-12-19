@@ -465,6 +465,11 @@ export default function Workspace({
                       />
                     ) : (
                       <Viewer
+                        opened={
+                          here
+                            ? tabs.filter((tab) => !tab.object && !tab.preview).map((tab) => tab.path)
+                            : []
+                        }
                         reference={reference}
                         project={fileProject}
                         path={t.path}
