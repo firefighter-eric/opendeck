@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import { relative, url, type OpenFile } from './api'
@@ -56,7 +56,15 @@ function Diagram({ text }: { text: string }) {
     <code>Rendering diagram…</code>
   )
 }
-export default function Markdown({
+// Keep the renderer type stable so session refreshes and pane changes don't
+// discard an existing diagram. Only new diagram text needs a fresh Blob URL.
+function Code({ className, children }: { className?: string; children?: ReactNode }) {
+  if (className !== 'language-mermaid') return <code className={className}>{children}</code>
+  const text = String(children)
+  return <Diagram key={text} text={text} />
+}
+
+function Markdown({
   path,
   project,
   root,
@@ -118,12 +126,7 @@ export default function Markdown({
               <span>{alt || 'External image blocked'}</span>
             )
           },
-          code: ({ className, children }) =>
-            className === 'language-mermaid' ? (
-              <Diagram text={String(children)} />
-            ) : (
-              <code className={className}>{children}</code>
-            ),
+          code: Code,
         }}
       >
         {text}
@@ -131,3 +134,5 @@ export default function Markdown({
     </article>
   )
 }
+
+export default memo(Markdown)
