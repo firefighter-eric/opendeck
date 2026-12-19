@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Terminal, type IMarker } from '@xterm/xterm'
+import { Terminal, type ILink, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { Expand, PanelBottom, PanelRight, Square, X, ShieldAlert } from 'lucide-react'
@@ -14,7 +14,7 @@ import {
   type Place,
 } from './api'
 import { Icon } from './ui'
-import { fileURI, terminalLinks } from './terminalLinks'
+import { fileURI, followsLink, linkModifier, terminalLinks } from './terminalLinks'
 import TerminalFile, { type FilePrompt } from './TerminalFile'
 
 function useLatest<T>(value: T) {
@@ -28,6 +28,7 @@ export default function TerminalView({
   project,
   session,
   open,
+  openDirectory,
   place,
   move,
   hide,
@@ -36,12 +37,14 @@ export default function TerminalView({
   project: Project
   session: TerminalSession
   open: OpenFile
+  openDirectory: (path: string, external: boolean) => void
   place: Place
   move: (p: Place) => void
   hide: () => void
   end: () => void
 }) {
   const el = useRef<HTMLDivElement>(null)
+  const terminal = useRef<Terminal | null>(null)
   const [status, setStatus] = useState('Connecting…'),
     [canWrite, setWrite] = useState(false),
     [gap, setGap] = useState(false)
@@ -50,21 +53,25 @@ export default function TerminalView({
   const cancel = useCallback(() => {
     request.current?.abort()
     setPrompt(undefined)
+    terminal.current?.focus()
   }, [])
   const opener = useLatest(open),
+    folderOpener = useLatest(openDirectory),
     claim = useRef(() => {})
   const locate = useCallback(
-    async (path: string, cwd?: string, confirm = false) => {
+    async (path: string, cwd?: string) => {
       request.current?.abort()
       const controller = new AbortController()
       request.current = controller
       try {
         const result = await api<
-          { confirm: string; uncertain: boolean } | { path: string; preview?: Project }
+          | { confirm: string; uncertain: boolean }
+          | { directory: string; external: boolean }
+          | { path: string; preview?: Project }
         >(
           'locate',
           {},
-          { project: project.id, session: session.id, path, cwd, confirm },
+          { project: project.id, session: session.id, path, cwd, confirm: true },
           AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
         )
         if (controller.signal.aborted) return
@@ -72,7 +79,8 @@ export default function TerminalView({
           setPrompt({ path: result.confirm, uncertain: result.uncertain })
         } else {
           setPrompt(undefined)
-          opener.current(result.path, false, result.preview)
+          if ('directory' in result) folderOpener.current(result.directory, result.external)
+          else opener.current(result.path, false, result.preview)
         }
       } catch (e) {
         if (!controller.signal.aborted && !(e instanceof ApiError && e.status === 401)) {
@@ -80,11 +88,26 @@ export default function TerminalView({
         }
       }
     },
-    [session.id, project.id, opener],
+    [session.id, project.id, opener, folderOpener],
   )
   const exited = session.exit !== null
   useEffect(() => {
-    if (!el.current) return
+    const host = el.current
+    if (!host) return
+    const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform)
+    const hint = (mac ? '⌘' : 'Ctrl') + ' + Click to open path'
+    const leave = () => {
+      hovered = undefined
+      host.removeAttribute('title')
+    }
+    let hovered: ILink | undefined
+    const decorate = (event?: MouseEvent | KeyboardEvent) => {
+      if (!hovered?.decorations) return
+      const active = !!event && linkModifier(event, mac)
+      hovered.decorations.underline = active
+      hovered.decorations.pointerCursor = active
+    }
+    const blur = () => decorate()
     const term = new Terminal({
       fontFamily: '"SFMono-Regular", Menlo, Consolas, monospace',
       fontSize: 13,
@@ -109,16 +132,33 @@ export default function TerminalView({
       allowProposedApi: true,
       allowTransparency: false,
       linkHandler: {
-        activate: (_, uri) => {
+        activate: (event, uri, range) => {
+          if (!followsLink(event, mac, term.hasSelection())) return
           const file = fileURI(uri)
-          if (file) void locate(file)
+          if (!file) return
+          const label = term.buffer.active
+            .getLine(range.start.y - 1)
+            ?.translateToString(false, range.start.x - 1, range.end.x)
+          if (label === file || label === uri) void locate(file)
+          else {
+            request.current?.abort()
+            setPrompt({ path: file })
+          }
         },
+        hover: (_, uri) => {
+          if (fileURI(uri)) host.title = hint
+        },
+        leave,
         allowNonHttpProtocols: true,
       },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    term.open(el.current)
+    term.open(host)
+    terminal.current = term
+    window.addEventListener('keydown', decorate, true)
+    window.addEventListener('keyup', decorate, true)
+    window.addEventListener('blur', blur)
     let socket: WebSocket | undefined,
       stopped = false,
       writable = false,
@@ -135,7 +175,7 @@ export default function TerminalView({
       send({ op: 'resize', cols: term.cols, rows: term.rows })
     }
     const obs = new ResizeObserver(() => resize())
-    obs.observe(el.current)
+    obs.observe(host)
     term.onData((data) => {
       if (!writable || connecting) return
       for (let i = 0; i < data.length;) {
@@ -146,14 +186,16 @@ export default function TerminalView({
         i = end
       }
     })
-    // Link relative paths only when we have the shell's directory for that specific line.
-    // A marker follows scrollback and is discarded on terminal reset or history eviction.
+    // Mark changes in the xterm write queue so they follow scrollback and reflow.
     const dirs: { marker: IMarker; base?: string }[] = []
-    term.parser.registerOscHandler(7, (raw) => {
-      if (term.buffer.active.type !== 'normal') return false
-      const base = fileURI(raw)
+    function markDirectory(base?: string) {
+      if (term.buffer.active.type !== 'normal') return
       if (dirs.length >= 512) dirs.shift()?.marker.dispose()
       dirs.push({ marker: term.registerMarker(), base })
+    }
+    term.parser.registerOscHandler(7, (raw) => {
+      if (term.buffer.active.type !== 'normal') return false
+      markDirectory(fileURI(raw))
       return true
     })
     term.registerLinkProvider({
@@ -165,7 +207,24 @@ export default function TerminalView({
               buffer.type === 'normal'
                 ? dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < range.start.y)?.base
                 : undefined
-            return { text: path, range, activate: () => void locate(path, cwd) }
+            const link: ILink = {
+              text: path,
+              range,
+              decorations: { underline: false, pointerCursor: false },
+              hover: (event) => {
+                hovered = link
+                host.title = hint
+                // xterm installs its decoration setters after hover returns.
+                queueMicrotask(() => {
+                  if (hovered === link) decorate(event)
+                })
+              },
+              leave,
+              activate: (event) => {
+                if (followsLink(event, mac, term.hasSelection())) void locate(path, cwd)
+              },
+            }
+            return link
           }),
         )
       },
@@ -192,6 +251,11 @@ export default function TerminalView({
         if (!writable && (term.cols !== m.size[1] || term.rows !== m.size[0]))
           term.resize(m.size[1], m.size[0])
         const data = Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0))
+        if ('cwd' in m && !m.reset) {
+          term.write('', () => {
+            if (!stopped && socket === ws) markDirectory(m.cwd ?? undefined)
+          })
+        }
         term.write(data, () => {
           if (stopped || socket !== ws) return
           connecting = false
@@ -215,58 +279,69 @@ export default function TerminalView({
     return () => {
       stopped = true
       request.current?.abort()
+      window.removeEventListener('keydown', decorate, true)
+      window.removeEventListener('keyup', decorate, true)
+      window.removeEventListener('blur', blur)
+      leave()
       clearTimeout(retry)
       obs.disconnect()
       socket?.close()
+      terminal.current = null
       term.dispose()
     }
   }, [session.id, project.id, locate])
   return (
     <div className="terminal-view">
       <div className="term-heading">
-        <strong>{session.name}</strong>
-        {status && <span className="subtle">{status}</span>}
-        {!canWrite && !exited && status === 'Read only' && (
-          <button className="small" onClick={() => claim.current()}>
-            Take control
-          </button>
+        {prompt ? (
+          <TerminalFile
+            value={prompt}
+            edit={(next) => {
+              request.current?.abort()
+              setPrompt(next)
+            }}
+            submit={() => void locate(prompt.path)}
+            cancel={cancel}
+          />
+        ) : (
+          <>
+            <strong>{session.name}</strong>
+            {status && <span className="subtle">{status}</span>}
+            {!canWrite && !exited && status === 'Read only' && (
+              <button className="small" onClick={() => claim.current()}>
+                Take control
+              </button>
+            )}
+            <span className="flex" />
+            {place !== 'bottom' && (
+              <Icon label="Move to bottom" onClick={() => move('bottom')}>
+                <PanelBottom />
+              </Icon>
+            )}
+            {place !== 'right' && (
+              <Icon label="Move to side" onClick={() => move('right')}>
+                <PanelRight />
+              </Icon>
+            )}
+            {place !== 'main' && (
+              <Icon label="Expand terminal" onClick={() => move('main')}>
+                <Expand />
+              </Icon>
+            )}
+            <Icon label={exited ? 'Remove session' : 'End session'} onClick={end}>
+              <Square size={13} />
+            </Icon>
+            <Icon label="Detach terminal" onClick={hide}>
+              <X />
+            </Icon>
+          </>
         )}
-        <span className="flex" />
-        {place !== 'bottom' && (
-          <Icon label="Move to bottom" onClick={() => move('bottom')}>
-            <PanelBottom />
-          </Icon>
-        )}
-        {place !== 'right' && (
-          <Icon label="Move to side" onClick={() => move('right')}>
-            <PanelRight />
-          </Icon>
-        )}
-        {place !== 'main' && (
-          <Icon label="Expand terminal" onClick={() => move('main')}>
-            <Expand />
-          </Icon>
-        )}
-        <Icon label={exited ? 'Remove session' : 'End session'} onClick={end}>
-          <Square size={13} />
-        </Icon>
-        <Icon label="Detach terminal" onClick={hide}>
-          <X />
-        </Icon>
       </div>
       {gap && (
         <button className="note" onClick={() => setGap(false)}>
           <ShieldAlert />
           Output skipped · current screen restored
         </button>
-      )}
-      {prompt && (
-        <TerminalFile
-          value={prompt}
-          edit={setPrompt}
-          submit={() => void locate(prompt.path, undefined, true)}
-          cancel={cancel}
-        />
       )}
       <div className="xterm-host" ref={el} />
     </div>

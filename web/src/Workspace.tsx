@@ -93,6 +93,7 @@ export default function Workspace({
   const [place, placeAt] = useState<Place>(stored.place ?? 'right')
   const [visible, show] = useState(stored.visible ?? true)
   const [picker, setPicker] = useState<PickerView>(null)
+  const [reveal, setReveal] = useState<{ path: string }>()
   const [help, setHelp] = useState(false)
   const latest = useRef(0)
   const visited = useRef<string[]>([])
@@ -101,8 +102,15 @@ export default function Workspace({
   }, [active])
   const main = place === 'main' && visible && !!session
   const bottom = place === 'bottom' && visible && !!session
+  const openDirectory = (path: string, external: boolean) => {
+    if (external) return setPicker({ folder: path })
+    showLeft(true)
+    if (compact) showRight(false)
+    setReveal({ path })
+  }
   const open = useCallback<OpenFile>(
     (path, object = false, preview) => {
+      setReveal(undefined)
       const tab = { path, object, preview },
         match = key(tab)
       setTabs((prev) => (prev.some((t) => key(t) === match) ? prev : [...prev, tab]))
@@ -266,6 +274,7 @@ export default function Workspace({
           session={session}
           project={project}
           open={open}
+          openDirectory={openDirectory}
           place={p}
           move={move}
           hide={() => show(false)}
@@ -354,6 +363,7 @@ export default function Workspace({
               openFolder={() => setPicker('open')}
               project={project}
               objects={info.objects}
+              reveal={reveal}
               selected={active.startsWith('@') ? active : active.slice(1)}
               open={open}
             />

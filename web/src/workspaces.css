@@ -220,16 +220,28 @@
     font-size: 16px;
   }
 }
-.terminal-file label,
-.terminal-file p {
-  margin: 0 20px 14px;
-  font-size: 13px;
+.terminal-file {
+  flex: 1;
+  min-width: 0;
+  max-width: 560px;
+  font-size: 12px;
   color: var(--muted);
 }
-.terminal-file input {
+.terminal-file label {
   display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 17px;
+}
+.terminal-file .row {
+  display: flex;
   width: 100%;
-  margin-top: 5px;
+  gap: 3px;
+}
+.terminal-file input {
+  flex: 1;
+  padding: 3px 6px;
   font-family: var(--mono);
   color: var(--ink);
 }

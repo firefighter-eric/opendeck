@@ -19,7 +19,7 @@ import { api, ApiError, message, updateWorkspaces, type Project, type WorkspaceA
 import { Brand, ErrorNote, Icon, Loading, Menu } from './ui'
 import './workspaces.css'
 
-export type PickerView = 'open' | 'manage' | null
+export type PickerView = 'open' | 'manage' | { folder: string } | null
 export type Choose = (projects: Project[], id: string) => void
 type Props = {
   projects: Project[]
@@ -214,20 +214,20 @@ export function WorkspacePicker({
             if (e.target === dialog.current && !busy) show(null)
           }}
         >
-          <div className="picker-body" key={view}>
+          <div className="picker-body" key={typeof view === 'object' ? view.folder : view}>
             <header>
-              {view === 'open' ? <FolderOpen /> : <Folders />}
+              {view === 'manage' ? <Folders /> : <FolderOpen />}
               <h2 id="workspace-dialog-title">
-                {view === 'open' ? 'Open Folder' : 'Manage Workspaces'}
+                {view === 'manage' ? 'Manage Workspaces' : 'Open Folder'}
               </h2>
               <Icon label="Close dialog" disabled={busy} onClick={() => show(null)}>
                 <X />
               </Icon>
             </header>
             {error && <ErrorNote text={error} close={() => setError('')} />}
-            {view === 'open' ? (
+            {view !== 'manage' ? (
               <FolderBrowser
-                initial={project?.root ?? '~'}
+                initial={typeof view === 'object' ? view.folder : (project?.root ?? '~')}
                 busy={busy}
                 clearError={() => setError('')}
                 open={(path) => change({ op: 'open', path })}

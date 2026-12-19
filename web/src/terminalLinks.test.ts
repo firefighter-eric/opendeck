@@ -1,6 +1,25 @@
 import { expect, it } from 'vitest'
 import type { IBufferLine } from '@xterm/xterm'
-import { fileURI, findPaths, terminalLinks } from './terminalLinks'
+import { fileURI, findPaths, followsLink, terminalLinks } from './terminalLinks'
+
+it('follows only the browser platform shortcut and never a selection or secondary click', () => {
+  const plain = { button: 0, detail: 1, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }
+  for (const mac of [true, false]) {
+    const shortcut = { ...plain, metaKey: mac, ctrlKey: !mac }
+    expect(followsLink(shortcut, mac, false)).toBe(true)
+    expect(followsLink(shortcut, !mac, false)).toBe(false)
+    expect(followsLink(plain, mac, false)).toBe(false)
+    expect(followsLink(shortcut, mac, true)).toBe(false)
+    for (const override of [
+      { button: 2 },
+      { button: 1 },
+      { detail: 2 },
+      { shiftKey: true },
+      { altKey: true },
+    ])
+      expect(followsLink({ ...shortcut, ...override }, mac, false)).toBe(false)
+  }
+})
 
 it('keeps shell file references distinct from URLs, line numbers, and punctuation', () => {
   const matches = (line: string) => findPaths(line).map((hit) => hit.path)
@@ -13,7 +32,17 @@ it('keeps shell file references distinct from URLs, line numbers, and punctuatio
     './build/movie.mp4',
   ])
   expect(matches('/tmp/run one/samples.json')).toEqual(['/tmp/run one/samples.json'])
+  expect(matches('cd ./output/ ../artifacts data/runs logs/')).toEqual([
+    './output/',
+    '../artifacts',
+    'data/runs',
+    'logs/',
+  ])
+  expect(matches('~/训练 样本/')).toEqual(['~/训练 样本/'])
+  expect(matches('/tmp/run\\ one/records.json')).toEqual(['/tmp/run one/records.json'])
+  expect(matches('open "/my working dir/frames"')).toEqual(['/my working dir/frames'])
   expect(matches('https://example.org/test.png')).toEqual([])
+  expect(matches('1/2 https://example.org:8443/test.png ./local.png')).toEqual(['./local.png'])
   expect(matches('cat /tmp/train.jsonl.gz')).toEqual(['/tmp/train.jsonl.gz'])
   expect(fileURI('file:///tmp/new%20dir/output.gif')).toBe('/tmp/new dir/output.gif')
   expect(fileURI('https://example.org/file.json')).toBeUndefined()

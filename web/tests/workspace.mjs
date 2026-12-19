@@ -162,7 +162,12 @@ async function attach(id, target = project) {
   const state = { text: '', ws, send: (op, data) => ws.send(JSON.stringify({ op, data })), owner: null }
   ws.on('message', (bytes) => {
     const m = JSON.parse(bytes)
-    if (m.reset) state.text = ''
+    if (m.reset) {
+      state.text = ''
+      state.cwd = undefined
+      state.resetHadCwd = 'cwd' in m
+    }
+    if ('cwd' in m) state.cwd = m.cwd
     state.text += Buffer.from(m.data, 'base64').toString()
     state.owner = m.owner
   })
@@ -304,6 +309,18 @@ try {
   assert.equal((await resolveLink('../result 甲.jsonl', { cwd: newDir })).confirm, linked)
   assert.equal((await resolveLink('~/result 甲.jsonl')).confirm, linked)
   assert.equal((await resolveLink(linked)).confirm, linked)
+  const follow = (path, cwd) => resolveLink(path, { cwd, confirm: true })
+  const found = await follow(linked)
+  assert.deepEqual(await follow('~/result 甲.jsonl'), found)
+  assert.deepEqual(await follow('../result 甲.jsonl', newDir), found)
+  assert.deepEqual(await follow('./first.txt', newDir), { path: 'first.txt' })
+  fs.mkdirSync(join(newDir, 'data', 'samples'), { recursive: true })
+  assert.deepEqual(await follow('./data/samples/', newDir), {
+    directory: 'data/samples',
+    external: false,
+  })
+  assert.deepEqual(await follow(newDir), { directory: '', external: false })
+  assert.deepEqual(await follow('../', newDir), { directory: root, external: true })
   for (const path of [manifest, auth])
     assert.equal(
       (await request('locate', {}, { project: added.id, session: dynamic.id, path, confirm: true }))
@@ -312,15 +329,20 @@ try {
     )
   assert.equal((await request('locate', {}, { project, session: dynamic.id, path: linked })).status, 400)
   if (!win) {
+    const redirected = join(newDir, 'alias.jsonl')
+    fs.symlinkSync(linked, redirected)
+    assert.deepEqual(await follow(redirected), { confirm: linked, uncertain: false })
     const shell = await attach(dynamic.id, added.id)
+    assert.equal(shell.resetHadCwd, false)
     shell.send('input', 'cd .. && echo ready >cwd.ready\r')
     await eventually(() => fs.existsSync(join(base, 'cwd.ready')), 'changed working directory')
-    const hint = await resolveLink('result 甲.jsonl')
+    await eventually(() => shell.cwd === root, 'live shell cwd')
+    assert.deepEqual(await follow('result 甲.jsonl', shell.cwd), found)
+    const hint = await follow('result 甲.jsonl')
     assert.equal(hint.uncertain, true)
     assert.equal(hint.confirm, linked)
     shell.ws.close()
   }
-  const found = await resolveLink(linked, { confirm: true })
   const single = { project: found.preview.id, path: found.path }
   const preview = await api('text', single)
   assert.equal(preview.editable, false)
@@ -338,7 +360,7 @@ try {
   assert.equal((await change('remove', { id: added.id })).length, 2)
   assert.equal((await request('raw', single)).status, 403)
   console.log(
-    'PASS terminal cwd suggestions, confirmed single-file preview, JSONL and Range, no sibling, save or shell access',
+    'PASS live shell cwd, folder jumps, direct read-only previews, ambiguous paths, JSONL and Range, no sibling, save or shell access',
   )
   assert.equal((await request('text', extra)).status, 403)
   assert.equal((await request('sessions', { project: added.id })).status, 403)

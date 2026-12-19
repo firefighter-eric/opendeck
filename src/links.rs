@@ -1,5 +1,5 @@
-//! File links from a PTY are untrusted text. Only a confirmed click can
-//! expose one external file, never its siblings or a new shell root.
+//! A terminal shortcut can expose one external file, never its siblings
+//! or a new shell root. Recheck the target on every activation.
 use crate::{files::Project, *};
 use serde::Deserialize;
 use std::{collections::VecDeque, sync::Mutex};
@@ -35,12 +35,12 @@ impl App {
 }
 
 #[cfg(target_os = "linux")]
-fn process_dir(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_dir(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 #[cfg(target_os = "macos")]
-fn process_dir(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_dir(pid: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let mut result = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
     let size = std::mem::size_of_val(&result) as i32;
@@ -71,7 +71,7 @@ fn process_dir(pid: u32) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_dir(_: u32) -> Option<PathBuf> {
+pub(crate) fn process_dir(_: u32) -> Option<PathBuf> {
     None
 }
 
@@ -85,18 +85,45 @@ pub struct Link {
     confirm: bool,
 }
 
-pub async fn locate(State(app): State<Shared>, Json(q): Json<Link>) -> Api<Json<Value>> {
-    let source = app.project(&q.project)?;
-    let Json(sessions) = ipc::rpc(&app.state, json!({"op":"list","project":q.project})).await?;
+pub(crate) async fn shell_pid(state: &Path, project: &str, id: &str) -> Api<Option<u32>> {
+    let Json(sessions) = ipc::rpc(state, json!({"op":"list","project":project})).await?;
     let session = sessions
         .as_array()
-        .and_then(|list| list.iter().find(|s| s["id"] == q.session))
+        .and_then(|list| list.iter().find(|s| s["id"] == id))
         .ok_or_else(|| Error::bad("Terminal session unavailable"))?;
-    let pid = session["pid"]
+    Ok(session["pid"]
         .as_u64()
         .and_then(|p| u32::try_from(p).ok())
-        .filter(|_| session["exit"].is_null());
+        .filter(|_| session["exit"].is_null() && session["name"] == "Shell"))
+}
+
+pub async fn locate(State(app): State<Shared>, Json(q): Json<Link>) -> Api<Json<Value>> {
+    let source = app.project(&q.project)?;
+    let pid = shell_pid(&app.state, &q.project, &q.session).await?;
     blocking(move || resolve_link(&app, &source, q, pid).map(Json)).await
+}
+
+// Resolve dot components lexically as well as on disk. A symlink can make
+// these two destinations differ even for a path ending in "..".
+fn matches_target(candidate: &Path, actual: &Path) -> bool {
+    let mut expected = PathBuf::new();
+    for part in candidate.components() {
+        if part == std::path::Component::ParentDir {
+            expected.pop();
+        } else {
+            expected.push(part);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if ["/tmp", "/var", "/etc"]
+        .iter()
+        .any(|base| expected.starts_with(base))
+        && let Ok(suffix) = expected.strip_prefix("/")
+        && Path::new("/private").join(suffix) == actual
+    {
+        return true;
+    }
+    expected == actual
 }
 
 fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<Value> {
@@ -130,11 +157,15 @@ fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<V
     if path.starts_with(&app.state) || app.workspaces.is_manifest(&path) {
         return Err(Error(StatusCode::FORBIDDEN, "Private OpenDeck file".into()));
     }
-    if !path.is_file() {
-        return Err(Error::bad("Choose a regular file"));
-    }
     if uncertain {
         return Ok(json!({"confirm":path,"uncertain":true}));
+    }
+    if !matches_target(&candidate, &path) {
+        return Ok(json!({"confirm":path,"uncertain":false}));
+    }
+    let directory = path.is_dir();
+    if !directory && !path.is_file() {
+        return Err(Error::bad("Choose a regular file or folder"));
     }
     if let Ok(local) = path.strip_prefix(&source.path) {
         let name = local
@@ -142,11 +173,17 @@ fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<V
             .map(|s| s.to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
+        if directory {
+            return Ok(json!({"directory":name,"external":false}));
+        }
         source.open(&name)?;
         return Ok(json!({"path":name}));
     }
-    if !q.confirm || path != input {
+    if !q.confirm {
         return Ok(json!({"confirm":path,"uncertain":false}));
+    }
+    if directory {
+        return Ok(json!({"directory":path,"external":true}));
     }
     let parent = path.parent().ok_or_else(Error::internal)?;
     let name = path

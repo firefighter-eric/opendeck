@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useCallback, useEffect, useState, useRef } from 'react'
 import { ChevronDown, ChevronRight, Cloud, Folder, FolderOpen, RefreshCw, Search, X } from 'lucide-react'
 import { api, load, persist, message, type OpenFile, type Project } from './api'
 import { FileIcon, ErrorNote, Icon, Loading } from './ui'
@@ -13,6 +13,8 @@ type TreeProps = {
   open: OpenFile
   expanded: string[]
   toggle: (p: string) => void
+  reveal?: { path: string }
+  scrollTo: (el: HTMLButtonElement | null) => void
 }
 function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: number }) {
   const [children, setChildren] = useState<Entry[]>([]),
@@ -45,14 +47,25 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
       })
     return () => abort.abort()
   }, [ctx.project.id, path, cursor, key])
+  // The host already resolved this directory. Show its branch even if the
+  // corresponding entry is on a later page, without scanning those pages.
+  const prefix = path ? path + '/' : ''
+  const nextFolder = ctx.reveal?.path.startsWith(prefix)
+    ? ctx.reveal.path.slice(prefix.length).split('/', 1)[0]
+    : ''
+  const entries =
+    nextFolder && !error && (!busy || cursor) && !children.some((e) => e.name === nextFolder)
+      ? [{ name: nextFolder, dir: true }, ...children]
+      : children
   return (
     <>
-      {children.map((e) => {
+      {entries.map((e) => {
         const child = path ? path + '/' + e.name : e.name,
           show = ctx.expanded.includes(child)
         return (
           <div key={child}>
             <button
+              ref={ctx.reveal?.path === child ? ctx.scrollTo : undefined}
               title={child}
               className={'tree-line ' + (ctx.selected === child ? 'selected' : '')}
               style={{ paddingLeft: 10 + depth * 18 }}
@@ -93,7 +106,7 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
           </button>
         )
       )}
-      {!busy && !error && children.length === 0 && (
+      {!busy && !error && entries.length === 0 && (
         <p className="subtle" style={{ paddingLeft: 38 + depth * 18 }}>
           Empty folder
         </p>
@@ -193,11 +206,13 @@ export default function Explorer({
   openFolder,
   open,
   selected,
+  reveal,
 }: {
   project: Project
   objects: string[]
   openFolder: () => void
   selected: string
+  reveal?: { path: string }
   open: OpenFile
 }) {
   const [query, setQuery] = useState(''),
@@ -208,6 +223,22 @@ export default function Explorer({
   const toggle = (p: string) =>
     setExpanded((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]))
   useEffect(() => persist(id, expanded), [expanded, id])
+  useEffect(() => {
+    if (!reveal) return
+    search(false)
+    const ancestors = ['']
+    for (const part of reveal.path.split('/')) {
+      const parent = ancestors.at(-1)
+      ancestors.push(parent ? parent + '/' + part : part)
+    }
+    setExpanded((prev) => [...new Set([...prev, ...ancestors])])
+  }, [reveal])
+  const scrollTo = useCallback(
+    (el: HTMLButtonElement | null) => {
+      if (reveal) el?.scrollIntoView({ block: 'nearest' })
+    },
+    [reveal],
+  )
   useEffect(() => {
     function start(e: KeyboardEvent) {
       if ((e.target as Element)?.closest?.('.terminal-view, dialog')) return
@@ -253,7 +284,8 @@ export default function Explorer({
         ) : (
           <>
             <button
-              className="tree-line root"
+              ref={reveal?.path === '' ? scrollTo : undefined}
+              className={'tree-line root' + (reveal?.path === '' ? ' selected' : '')}
               onClick={() => toggle('')}
               aria-expanded={expanded.includes('')}
               title={project.root}
@@ -263,7 +295,12 @@ export default function Explorer({
               <span>{project.name}</span>
             </button>
             {expanded.includes('') && (
-              <Branch {...{ project, open, selected, expanded, toggle }} path="" depth={1} />
+              <Branch
+                {...{ project, open, expanded, toggle, reveal, scrollTo }}
+                selected={reveal?.path ?? selected}
+                path=""
+                depth={1}
+              />
             )}
             {objects.length > 0 && (
               <>
@@ -273,7 +310,7 @@ export default function Explorer({
                 {objects.map((o) => (
                   <button
                     key={o}
-                    className={'tree-line ' + (selected === '@' + o ? 'selected' : '')}
+                    className={'tree-line ' + (!reveal && selected === '@' + o ? 'selected' : '')}
                     onClick={() => open(o, true)}
                   >
                     <FileIcon path={o} />
