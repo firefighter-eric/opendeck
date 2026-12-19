@@ -1,13 +1,33 @@
 import { useCallback, useEffect, useState, useRef } from 'react'
-import { ChevronDown, ChevronRight, Cloud, Folder, FolderOpen, RefreshCw, Search, X } from 'lucide-react'
-import { api, load, persist, message, type OpenFile, type Project } from './api'
+import {
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  Eye,
+  Folder,
+  FolderOpen,
+  RefreshCw,
+  Search,
+  X,
+} from 'lucide-react'
+import { QuickLook, type Preview } from './QuickLook'
+import { api, isMedia, load, persist, message, type OpenFile, type Project } from './api'
 import { FileIcon, ErrorNote, Icon, Loading } from './ui'
 interface Entry {
   name: string
   dir: boolean
 }
 type Page = { entries: Entry[]; next: string | null }
+type Peek = (path: string) => void
+function QuickButton({ path, peek }: { path: string; peek: Peek }) {
+  return (
+    <Icon label={'Quick look ' + path} title="Quick look (Space)" onClick={() => peek(path)}>
+      <Eye />
+    </Icon>
+  )
+}
 type TreeProps = {
+  peek: Peek
   project: Project
   selected: string
   open: OpenFile
@@ -63,10 +83,11 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
         const child = path ? path + '/' + e.name : e.name,
           show = ctx.expanded.includes(child)
         return (
-          <div key={child}>
+          <div key={child} className={!e.dir && isMedia(child) ? 'peek-row' : undefined}>
             <button
               ref={ctx.reveal?.path === child ? ctx.scrollTo : undefined}
               title={child}
+              data-media={!e.dir && isMedia(child) ? child : undefined}
               className={'tree-line ' + (ctx.selected === child ? 'selected' : '')}
               style={{ paddingLeft: 10 + depth * 18 }}
               onClick={() => (e.dir ? ctx.toggle(child) : ctx.open(child))}
@@ -85,6 +106,7 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
               )}
               <span>{e.name}</span>
             </button>
+            {!e.dir && isMedia(child) && <QuickButton path={child} peek={ctx.peek} />}
             {show && e.dir && depth < 60 && <Branch {...ctx} depth={depth + 1} path={child} />}
           </div>
         )
@@ -114,7 +136,17 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
     </>
   )
 }
-function SearchFiles({ project, query, open }: { project: Project; query: string; open: OpenFile }) {
+function SearchFiles({
+  project,
+  query,
+  open,
+  peek,
+}: {
+  project: Project
+  query: string
+  open: OpenFile
+  peek: Peek
+}) {
   const [results, setResults] = useState<string[]>([]),
     [status, setStatus] = useState('')
   const ref = useRef<AbortController | null>(null)
@@ -192,10 +224,18 @@ function SearchFiles({ project, query, open }: { project: Project; query: string
         )}
       </div>
       {results.map((path) => (
-        <button className="tree-line search-hit" title={path} key={path} onClick={() => open(path)}>
-          <FileIcon path={path} />
-          <span>{path}</span>
-        </button>
+        <div key={path} className={isMedia(path) ? 'peek-row' : undefined}>
+          <button
+            className="tree-line search-hit"
+            data-media={isMedia(path) ? path : undefined}
+            title={path}
+            onClick={() => open(path)}
+          >
+            <FileIcon path={path} />
+            <span>{path}</span>
+          </button>
+          {isMedia(path) && <QuickButton path={path} peek={peek} />}
+        </div>
       ))}
     </>
   )
@@ -218,6 +258,15 @@ export default function Explorer({
   const [query, setQuery] = useState(''),
     [searching, search] = useState(false),
     [refresh, setRefresh] = useState(0)
+  const [preview, setPreview] = useState<Preview>()
+  const tree = useRef<HTMLDivElement>(null)
+  const mediaRows = () =>
+    Array.from(tree.current?.querySelectorAll<HTMLButtonElement>('.tree-line[data-media]') ?? [])
+  const peek = (path: string) => {
+    const files = mediaRows().map((row) => row.dataset.media!)
+    const start = files.indexOf(path)
+    if (start >= 0) setPreview({ files, start })
+  }
   const id = 'tree.' + project.id
   const [expanded, setExpanded] = useState<string[]>(() => load(id, ['']))
   const toggle = (p: string) =>
@@ -278,9 +327,44 @@ export default function Explorer({
           }}
         />
       )}
-      <div className="tree" key={refresh}>
+      {preview && (
+        <QuickLook
+          preview={preview}
+          project={project.id}
+          dismiss={(path) => {
+            setPreview(undefined)
+            requestAnimationFrame(() =>
+              mediaRows()
+                .find((row) => row.dataset.media === path)
+                ?.focus(),
+            )
+          }}
+          pin={(path) => {
+            setPreview(undefined)
+            open(path)
+          }}
+        />
+      )}
+      <div
+        className="tree"
+        key={refresh}
+        ref={tree}
+        onKeyDown={(e) => {
+          if (e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return
+          const target = e.target
+          if (!(target instanceof HTMLButtonElement) || !target.matches('.tree-line')) return
+          if (e.key === ' ' && target.dataset.media) {
+            e.preventDefault()
+            if (!e.repeat) peek(target.dataset.media)
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault()
+            const all = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('.tree-line'))
+            all[all.indexOf(target) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus()
+          }
+        }}
+      >
         {searching ? (
-          <SearchFiles {...{ project, query, open }} />
+          <SearchFiles {...{ project, query, open, peek }} />
         ) : (
           <>
             <button
@@ -296,7 +380,7 @@ export default function Explorer({
             </button>
             {expanded.includes('') && (
               <Branch
-                {...{ project, open, expanded, toggle, reveal, scrollTo }}
+                {...{ project, open, expanded, toggle, reveal, scrollTo, peek }}
                 selected={reveal?.path ?? selected}
                 path=""
                 depth={1}
