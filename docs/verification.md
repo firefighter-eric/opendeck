@@ -89,3 +89,7 @@ bash scripts/verify-linux.sh debian:bookworm-slim
 ### Herdr 接入结论
 
 在 0.9.5 中检查 `herdr api schema --json`，能看到会话快照、Agent 列表、窗格读取、输入和按键等接口。尚未证实可以独立取得指定窗格的连续终端流并隔离多个客户端的尺寸。当前通过真实 PTY 运行完整 Herdr。Claude Code、Codex 和 OpenCode 只提供主机启动入口，未连接真实账号发起推理。
+
+## 功能回归
+
+- JSONL Viewer 2.0 在 Mac Chrome 的隔离数据集验证组合条件、嵌套列、前后翻页、抽取 12 条及退出结果。1,400 行中的 280 条分为 100、100、80 条，第二页首项为物理行 502。接口测试逐条比对行号，并覆盖大记录页边界、gzip、Zstandard、抽样去重与文件换版拒绝。

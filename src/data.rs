@@ -19,6 +19,8 @@ const ROW: usize = 128 * 1024;
 const BUDGET: usize = 8 * 1024 * 1024;
 const RESULT_LIMIT: usize = 1024 * 1024;
 const STRIDE: usize = 512;
+const MAX_SAMPLE: usize = 32;
+const MAX_PAGE_ANCHORS: usize = 32_768;
 
 pub type Objects = BTreeMap<String, String>;
 pub fn objects(path: Option<&Path>) -> Result<Objects> {
@@ -67,7 +69,7 @@ struct Page {
     #[serde(default)]
     skip: bool,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Scan {
     #[serde(flatten)]
     source: Source,
@@ -79,6 +81,74 @@ struct Scan {
     equals: String,
     #[serde(default)]
     sample: bool,
+    count: Option<usize>,
+    #[serde(default)]
+    filters: Vec<Condition>,
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Eq,
+    Ne,
+    Contains,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+#[derive(Deserialize)]
+struct Condition {
+    field: String,
+    op: Op,
+    value: String,
+}
+impl Condition {
+    fn matches(&self, value: &Value) -> bool {
+        let found = self.field.split('.').try_fold(value, |v, key| {
+            if v.is_array() {
+                v.get(key.parse::<usize>().ok()?)
+            } else {
+                v.get(key)
+            }
+        });
+        let Some(v) = found else { return false };
+        match self.op {
+            Op::Eq | Op::Ne => {
+                let same = v.as_str().map(|s| s == self.value).unwrap_or_else(|| {
+                    serde_json::from_str::<Value>(&self.value).as_ref().ok() == Some(v)
+                });
+                same == matches!(self.op, Op::Eq)
+            }
+            Op::Contains => v.as_str().is_some_and(|s| s.contains(&self.value)),
+            op => {
+                let (Some(x), Ok(y)) = (v.as_f64(), self.value.parse::<f64>()) else {
+                    return false;
+                };
+                match op {
+                    Op::Lt => x < y,
+                    Op::Lte => x <= y,
+                    Op::Gt => x > y,
+                    _ => x >= y,
+                }
+            }
+        }
+    }
+}
+impl Scan {
+    fn filtered(&self) -> bool {
+        !self.search.is_empty() || !self.filters.is_empty()
+    }
+    fn matches(&self, row: &Row) -> bool {
+        if row.truncated && self.filtered() {
+            return false;
+        }
+        if !self.search.is_empty() && !row.raw.to_lowercase().contains(&self.search) {
+            return false;
+        }
+        self.filters.is_empty()
+            || serde_json::from_str(&row.raw)
+                .is_ok_and(|v| self.filters.iter().all(|c| c.matches(&v)))
+    }
 }
 struct Input {
     reader: BufReader<Box<dyn Read + Send>>,
@@ -352,34 +422,99 @@ struct Progress {
     version: String,
     rows: Vec<Row>,
     indexed: bool,
+    pages: usize,
 }
-#[derive(Default)]
 struct Job {
     cancel: AtomicBool,
     status: Mutex<Progress>,
+    query: Scan,
+    results: std::sync::OnceLock<ResultIndex>,
 }
-fn matches(row: &Row, q: &Scan) -> bool {
-    if !q.search.is_empty() && !row.raw.to_lowercase().contains(&q.search.to_lowercase()) {
-        return false;
-    }
-    if q.field.is_empty() {
-        return true;
-    }
-    let Ok(value) = serde_json::from_str::<Value>(&row.raw) else {
-        return false;
-    };
-    let found = q.field.split('.').try_fold(&value, |v, key| {
-        if v.is_array() {
-            v.get(key.parse::<usize>().ok()?)
-        } else {
-            v.get(key)
+
+// Keep page boundaries rather than copies of every matching row. On exceptionally
+// large scans thin the index and replay at most one stride on a page request.
+#[derive(Default)]
+struct ResultIndex {
+    starts: Vec<(u64, u64, u64)>, // physical line, byte offset, match number
+    shift: u32,
+}
+impl ResultIndex {
+    fn push(&mut self, page: usize, row: &Row, ordinal: u64) {
+        if self.starts.len() == MAX_PAGE_ANCHORS {
+            let mut i = 0usize;
+            self.starts.retain(|_| {
+                i += 1;
+                i % 2 == 1
+            });
+            self.shift += 1;
         }
-    });
-    found.is_some_and(|v| {
-        v.as_str()
-            .map(|x| x == q.equals)
-            .unwrap_or_else(|| serde_json::from_str::<Value>(&q.equals).as_ref().ok() == Some(v))
-    })
+        if page.is_multiple_of(1 << self.shift) {
+            self.starts.push((row.line, row.offset, ordinal))
+        }
+    }
+}
+#[derive(Default)]
+struct PageSize {
+    rows: usize,
+    bytes: usize,
+}
+impl PageSize {
+    fn starts_page(&mut self, row: &Row) -> bool {
+        if self.rows == 100 || self.bytes >= RESULT_LIMIT {
+            *self = Self::default();
+        }
+        self.rows += 1;
+        self.bytes += row.raw.len();
+        self.rows == 1
+    }
+}
+#[derive(Deserialize)]
+struct MatchesQuery {
+    id: String,
+    page: usize,
+}
+fn match_page(a: &App, job: &Job, page: usize, cancel: &AtomicBool) -> Api<Json<Value>> {
+    let q = &job.query;
+    let (pages, matches) = {
+        let p = job.status.lock().unwrap();
+        if !p.done || p.cancelled || p.error.is_some() || page == 0 || page > p.pages {
+            return Err(Error::bad("Unknown result page"));
+        }
+        (p.pages, p.matches)
+    };
+    let index = job.results.get().ok_or_else(Error::internal)?;
+    let slot = (page - 1) >> index.shift;
+    let (mut line, mut offset, mut ordinal) = index.starts[slot];
+    let mut current = slot << index.shift;
+    let mut input = open(a, &q.source, offset, cancel)?;
+    let mut size = PageSize::default();
+    let mut rows = vec![];
+    let mut first = ordinal;
+    while ordinal <= matches {
+        let piece = record(&mut input.reader, offset, line, usize::MAX, cancel)?
+            .ok_or_else(Error::conflict)?;
+        line += 1;
+        offset += piece.n as u64;
+        let row = piece.row;
+        if !q.matches(&row) {
+            continue;
+        }
+        if size.starts_page(&row) {
+            current += 1;
+            first = ordinal;
+        }
+        if current == page {
+            rows.push(row);
+            if size.rows == 100 || size.bytes >= RESULT_LIMIT {
+                break;
+            }
+        }
+        ordinal += 1;
+    }
+    unchanged(a, &q.source, &input)?;
+    Ok(Json(
+        json!({"rows": rows, "first": first, "page": page, "pages": pages}),
+    ))
 }
 fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
     let mut input = open(a, &q.source, 0, &job.cancel)?;
@@ -390,8 +525,8 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
         size: input.size,
         ..Default::default()
     };
-    let mut output = 0;
-    let save_matches = !q.search.is_empty() || !q.field.is_empty();
+    let mut results = ResultIndex::default();
+    let mut size = PageSize::default();
     let mut last = std::time::Instant::now();
     let mut rng = rand::rng();
     while let Some(piece) = record(
@@ -420,18 +555,34 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
         let row = piece.row;
         p.bad += u64::from(row.invalid);
         p.truncated += u64::from(row.truncated);
-        if (!row.truncated || !save_matches) && matches(&row, q) {
+        if q.matches(&row) {
             p.matches += 1;
-            if q.sample && rng.random_range(0..p.matches) == 0 {
-                p.rows = vec![row]
-            } else if !q.sample && save_matches && p.rows.len() < 100 && output < RESULT_LIMIT {
-                output += row.raw.len();
-                p.rows.push(row)
+            if q.sample {
+                let count = q.count.unwrap_or(1);
+                if p.rows.len() < count {
+                    p.rows.push(row);
+                } else {
+                    let slot = rng.random_range(0..p.matches);
+                    if slot < count as u64 {
+                        p.rows[slot as usize] = row;
+                    }
+                }
+            } else if q.filtered() {
+                if size.starts_page(&row) {
+                    results.push(p.pages, &row, p.matches);
+                    p.pages += 1;
+                }
+                if p.pages == 1 {
+                    p.rows.push(row);
+                }
             }
         }
         if last.elapsed() > Duration::from_millis(200) {
             unchanged(a, &q.source, &input)?;
+            // Pollers need counters only until the scan finishes.
+            let rows = std::mem::take(&mut p.rows);
             *job.status.lock().unwrap() = p.clone();
+            p.rows = rows;
             last = std::time::Instant::now();
         }
     }
@@ -447,17 +598,48 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
         map.insert(q.source.key(&p.version), Arc::new(index));
         p.indexed = true;
     }
+    if q.sample {
+        p.rows.sort_by_key(|r| r.line);
+    }
+    let _ = job.results.set(results);
     p.done = true;
     *job.status.lock().unwrap() = p;
     Ok(())
 }
-fn start(a: Shared, q: Scan) -> Api<Json<Value>> {
+fn start(a: Shared, mut q: Scan) -> Api<Json<Value>> {
     a.reader(&q.source.project, &q.source.path)?;
-    if q.source.version.is_none() || q.search.len() + q.field.len() + q.equals.len() > 8192 {
+    if !q.field.is_empty() {
+        q.filters.push(Condition {
+            field: std::mem::take(&mut q.field),
+            op: Op::Eq,
+            value: std::mem::take(&mut q.equals),
+        });
+    }
+    q.search = q.search.to_lowercase();
+    if q.source.version.is_none()
+        || !(1..=MAX_SAMPLE).contains(&q.count.unwrap_or(1))
+        || q.filters.len() > 8
+        || q.search.len()
+            + q.filters
+                .iter()
+                .map(|c| c.field.len() + c.value.len())
+                .sum::<usize>()
+            > 8192
+        || q.filters.iter().any(|c| {
+            c.field.trim().is_empty()
+                || (matches!(c.op, Op::Lt | Op::Lte | Op::Gt | Op::Gte)
+                    && !c.value.parse::<f64>().is_ok_and(f64::is_finite))
+        })
+    {
         return Err(Error::bad("Invalid scan"));
     }
     let key = id();
-    let job = Arc::new(Job::default());
+    let job = Arc::new(Job {
+        query: q,
+        status: Default::default(),
+        cancel: Default::default(),
+        results: Default::default(),
+    });
     {
         let mut active = a.jobs.active.lock().unwrap();
         if active.len() >= 20 {
@@ -477,7 +659,7 @@ fn start(a: Shared, q: Scan) -> Api<Json<Value>> {
         active.insert(key.clone(), job.clone());
     }
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = scan(&a, &q, &job) {
+        if let Err(e) = scan(&a, &job.query, &job) {
             let mut p = job.status.lock().unwrap();
             p.done = true;
             p.cancelled = job.cancel.load(Ordering::Relaxed);
@@ -514,6 +696,30 @@ async fn progress(State(a): State<Shared>, Query(q): Query<JobQuery>) -> Api<Jso
     let p = j.status.lock().unwrap().clone();
     Ok(Json(p))
 }
+async fn result_page(State(a): State<Shared>, Query(q): Query<MatchesQuery>) -> Api<Json<Value>> {
+    let job = a
+        .jobs
+        .active
+        .lock()
+        .unwrap()
+        .get(&q.id)
+        .cloned()
+        .ok_or(Error::bad("Scan expired. Run it again."))?;
+    static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = READS.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Two result reads already running".into(),
+        )
+    })?;
+    let cancel = CancelOnDrop(Arc::default());
+    let flag = cancel.0.clone();
+    blocking(move || {
+        let _permit = permit;
+        match_page(&a, &job, q.page, &flag)
+    })
+    .await
+}
 async fn stop(State(a): State<Shared>, Query(q): Query<JobQuery>) -> StatusCode {
     if let Some(j) = a.jobs.active.lock().unwrap().get(&q.id) {
         j.cancel.store(true, Ordering::Relaxed);
@@ -523,11 +729,31 @@ async fn stop(State(a): State<Shared>, Query(q): Query<JobQuery>) -> StatusCode 
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/records", get(records))
+        .route("/api/matches", get(result_page))
         .route("/api/scan", post(launch).get(progress).delete(stop))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_result_index_keeps_closest_preceding_page() {
+        let mut index = ResultIndex::default();
+        for i in 0..MAX_PAGE_ANCHORS * 3 {
+            let row = Row {
+                line: i as u64 + 1,
+                offset: 0,
+                raw: String::new(),
+                invalid: false,
+                truncated: false,
+            };
+            index.push(i, &row, i as u64 + 1);
+        }
+        assert_eq!(index.shift, 2);
+        assert!(index.starts.len() <= MAX_PAGE_ANCHORS);
+        for i in 0..MAX_PAGE_ANCHORS * 3 {
+            assert_eq!(index.starts[i >> index.shift].0, (i / 4 * 4 + 1) as u64);
+        }
+    }
     #[test]
     fn versioned_pages_do_not_drop_rows_near_budget() {
         let dir = tempfile::tempdir().unwrap();
