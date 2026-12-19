@@ -41,6 +41,7 @@ opendeck/
 │   │   └── api.ts / ui.tsx / styles.css
 │   └── tests/              可执行文件端到端验证、临时 HTTPS 反向代理
 ├── Dockerfile              Linux 构建、隔离测试和独立运行镜像
+├── scripts/verify-linux.sh Debian 与 Ubuntu 共用一个 Linux 二进制做回归
 └── .github/workflows/checks.yml
 ```
 

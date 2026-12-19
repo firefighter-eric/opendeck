@@ -29,14 +29,16 @@ OPENDECK_TEST_HERDR=1 node web/tests/workspace.mjs target/debug/opendeck target/
 
 ## Docker 验证 Linux
 
-在有 Docker 的环境从仓库根目录执行，也可直接查看 GitHub Actions 中的 Linux 任务。
+在有 Docker 的环境从仓库根目录执行。默认用 Debian Bookworm 构建，依次在 Debian 12、Ubuntu 22.04 和 24.04 容器中验证。也可直接查看 GitHub Actions 中的 Linux 任务。
 
 ```sh
-docker build --target verify --tag opendeck-verify .
-docker run --rm --init --network none --cap-drop ALL opendeck-verify
+bash scripts/verify-linux.sh
+
+# 只跑 Debian 基线
+bash scripts/verify-linux.sh debian:bookworm-slim
 ```
 
-构建时需要拉取基础镜像与锁定依赖，构建上下文按 [允许列表](../.dockerignore) 传入。运行测试时用普通用户、容器内回环和临时目录，不挂载主机目录，不对外映射端口。`verify` 镜像包含 Node 测试驱动。CI 还构建 `runtime` 镜像，在只读根文件系统和可写的临时目录中检查独立启动及守护进程生命周期。完整命令见 [checks.yml](../.github/workflows/checks.yml)。
+构建时需要拉取基础镜像与锁定依赖，构建上下文按[允许列表](../.dockerignore)传入。[验证脚本](../scripts/verify-linux.sh)逐个核对可执行文件的 SHA-256，记录系统、CPU、glibc 和动态库。每个发行版先用 `runtime` 镜像验证无 Node、Rust 和 Herdr 时的独立启动与守护进程生命周期，再在同一系统上用 `verify` 镜像加入 Node 测试驱动，运行相同的跨进程测试。测试使用普通用户、只读根文件系统、容器内回环和可写的临时目录，不挂载主机目录，不对外映射端口。
 
 容器能验证 Linux 构建、文件 API、Bash、Unix Socket、进程关系及重连。它无法替代 macOS 或 Windows 原生测试，也无法覆盖真实 SSH 登录策略、GPU 服务器、共享盘缓存和浏览器编解码器。
 
@@ -54,6 +56,7 @@ docker run --rm --init --network none --cap-drop ALL opendeck-verify
 | JSONL | 1,400 行已知分布中嵌套字段命中 280 行。验证跨缓冲区中文、CRLF、坏行、9 MiB 长行、末行无换行、跳转、抽样和旧游标拒绝。覆盖 gzip、Zstandard，以及本机模拟的 HTTP Range、顺序流、对象换版和 404 |
 | 目录与访问 | 409 项目录分三页，无重复、遗漏或跨项目游标复用。验证认证、过期、注销、Host、HTTP 与 WebSocket 来源、目录穿越、越界符号链接和对象清单位置 |
 | 会话 | 并发启动、两个项目的独立 shell、两个客户端移交输入控制、活跃时拒绝 retire、关闭 Web 后任务继续。重新启动后核对守护进程和 PTY 子进程 PID、输入只生效一次。模拟不兼容握手时保留原监听端点 |
+| Mac 启动终端挂断 | 另用一对临时 PTY 启动解压后的程序。写到第 2 条时关闭主端，确认 Web 因 SIGHUP 退出。原 Zsh 写完 30 条独立进度记录和约 820 kB 输出。重新启动 Web 后核对 PID 和末屏标记，再通过 WebSocket 输入中文并核对输出文件 |
 | HTTPS 与 Herdr | 回环 HTTPS 代理下 WSS、Range 与重启恢复通过。独立 Herdr 0.9.5 进入备用屏、改变尺寸、在 Web 跨构建重启后继续接收输入 |
 
 ### 首屏读取对照

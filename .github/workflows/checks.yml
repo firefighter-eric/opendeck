@@ -48,29 +48,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: docker build --target verify --tag opendeck-verify .
-      - run: docker run --rm --init --network none --cap-drop ALL opendeck-verify
-      - name: Start the standalone binary without build tools or Node
-        run: |
-          docker build --target runtime --tag opendeck-runtime .
-          docker run --rm --init --network none --cap-drop ALL --read-only --tmpfs /tmp \
-            --entrypoint /bin/sh opendeck-runtime -eu -c '
-              test "$(id -u)" != 0
-              for exe in node bun herdr cargo; do
-                if command -v "$exe"; then exit 1; fi
-              done
-              export OPENDECK_STATE=/tmp/state
-              mkdir /tmp/project
-              opendeck serve /tmp/project > /tmp/startup &
-              web=$!
-              for i in $(seq 1 60); do
-                if grep -q 127.0.0.1 /tmp/startup; then break; fi
-                sleep 0.1
-              done
-              grep -q 127.0.0.1 /tmp/startup
-              opendeck status
-              kill "$web"
-              wait "$web" || test "$?" = 143
-              opendeck retire
-              echo "PASS standalone Linux runtime and independent daemon"
-            '
+      - name: Run the same Debian binary on Debian and Ubuntu
+        run: bash scripts/verify-linux.sh
