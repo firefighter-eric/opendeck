@@ -1,0 +1,8 @@
+/target/
+/web/dist/
+/web/node_modules/
+/web/*.tsbuildinfo
+/.cache/
+.env
+.DS_Store
+__pycache__/
