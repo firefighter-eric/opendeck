@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import CodeMirror from '@uiw/react-codemirror'
 import { languages } from '@codemirror/language-data'
 import { EditorView } from '@codemirror/view'
@@ -17,6 +17,26 @@ export default function Editor({
   readOnly: boolean
 }) {
   const [language, setLanguage] = useState<LanguageSupport>()
+  // CodeMirror reconfigures when option identities change. Preserve its search
+  // panel and key bindings across session polling and ordinary document edits.
+  const latestChange = useRef(change)
+  useLayoutEffect(() => {
+    latestChange.current = change
+  }, [change])
+  const handleChange = useCallback((text: string) => latestChange.current(text), [])
+  const extensions = useMemo(
+    () => (language ? [language, EditorView.lineWrapping] : [EditorView.lineWrapping]),
+    [language],
+  )
+  const basicSetup = useMemo(
+    () => ({
+      lineNumbers: true,
+      foldGutter: true,
+      highlightActiveLine: !readOnly,
+      searchKeymap: true,
+    }),
+    [readOnly],
+  )
   useEffect(() => {
     let cancelled = false
     languages
@@ -36,14 +56,9 @@ export default function Editor({
       value={value}
       readOnly={readOnly}
       height="100%"
-      onChange={change}
-      extensions={language ? [language, EditorView.lineWrapping] : [EditorView.lineWrapping]}
-      basicSetup={{
-        lineNumbers: true,
-        foldGutter: true,
-        highlightActiveLine: !readOnly,
-        searchKeymap: true,
-      }}
+      onChange={handleChange}
+      extensions={extensions}
+      basicSetup={basicSetup}
     />
   )
 }
