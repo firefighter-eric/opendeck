@@ -50,3 +50,15 @@ jobs:
           persist-credentials: false
       - name: Run the same Debian binary on Debian and Ubuntu
         run: bash scripts/verify-linux.sh
+      - name: Archive the tested Linux binary
+        run: |
+          image=$(docker create opendeck-runtime)
+          docker cp "$image:/usr/local/bin/opendeck" "$RUNNER_TEMP/opendeck"
+          docker rm "$image"
+          sha256sum "$RUNNER_TEMP/opendeck"
+          tar -czf opendeck-linux-$(uname -m).tar.gz -C "$RUNNER_TEMP" opendeck
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opendeck-linux
+          path: opendeck-linux-*.tar.gz
+          retention-days: 7

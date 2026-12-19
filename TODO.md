@@ -9,6 +9,7 @@
 ### 主机与访问
 
 - [x] Rust 单个可执行文件内嵌前端，在 Apple Silicon Mac 运行。Linux 通过 GitHub Actions 中的 Docker 构建和接口回归。共享一套会话协议与跨进程测试。
+- [x] 用同一份 Debian 构建在 Debian 12、Ubuntu 22.04 和 24.04 的 x86_64 容器上验证，核对校验值、独立启动和跨进程测试。
 - [x] Mac 使用 Chrome 本机直连，不启动 Herdr 即可浏览 JSONL、查看媒体、编辑文件和运行 Zsh。
 - [x] 验证配对、来源、会话过期、注销、项目隔离、越界路径和符号链接拒绝。通过本机 Unix Socket 连接守护进程，检查对端用户。
 - [x] 检查本机 HTTPS 代理下的 WSS、Range 和 Web 重启。记录启动、SSH 转发、升级回退与故障排查方式。

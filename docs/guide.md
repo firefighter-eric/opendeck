@@ -4,7 +4,7 @@
 
 ## 第一次运行
 
-在 Apple Silicon Mac 上，选取可信的项目目录并使用普通用户。可以从 GitHub Actions 成功的 macOS 任务下载对应架构的构建产物，解压下载的 ZIP 和其中的 tar.gz。当前构建未做 Apple Developer ID 签名及公证，也可以在源码根目录自己构建。
+选取可信的项目目录并使用普通用户。从 [GitHub Actions](https://github.com/firefighter-eric/opendeck/actions/workflows/checks.yml) 成功的运行记录下载对应架构的构建产物，解压下载的 ZIP 和其中的 tar.gz。优先使用 Apple Silicon Mac 版。Linux 的 x86_64 测试包来自 Debian 构建，容器实测组合见[验证记录](verification.md)。CI 产物保留 7 天。Mac 构建未做 Apple Developer ID 签名及公证，也可以在源码根目录自己构建。
 
 ```sh
 # 仅开发机需要 Node.js 24、Rust stable、系统 C 编译器及链接器
