@@ -1,7 +1,7 @@
 import { ArrowRight, X } from 'lucide-react'
 import { Icon } from './ui'
 
-export type FilePrompt = { path: string; uncertain?: boolean; error?: string }
+export type FilePrompt = { path: string; cwd?: string; error: string }
 
 export default function TerminalFile({
   value,
@@ -25,10 +25,7 @@ export default function TerminalFile({
         if (e.key === 'Escape') cancel()
       }}
     >
-      <label htmlFor="terminal-path">
-        {value.error ??
-          (value.uncertain ? 'Working directory unknown. Check the path.' : 'Check link destination')}
-      </label>
+      <label htmlFor="terminal-path">{value.error}</label>
       <div className="row">
         <input
           id="terminal-path"
@@ -37,7 +34,7 @@ export default function TerminalFile({
           autoComplete="off"
           spellCheck={false}
           autoFocus
-          onChange={(e) => edit({ path: e.target.value, uncertain: value.uncertain })}
+          onChange={(e) => edit({ ...value, path: e.target.value })}
         />
         <Icon type="submit" label="Open path" disabled={!value.path}>
           <ArrowRight />

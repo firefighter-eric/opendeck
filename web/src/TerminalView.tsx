@@ -65,26 +65,20 @@ export default function TerminalView({
       request.current = controller
       try {
         const result = await api<
-          | { confirm: string; uncertain: boolean }
-          | { directory: string; external: boolean }
-          | { path: string; preview?: Project }
+          { directory: string; external: boolean } | { path: string; preview?: Project }
         >(
           'locate',
           {},
-          { project: project.id, session: session.id, path, cwd, confirm: true },
+          { project: project.id, session: session.id, path, cwd },
           AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
         )
         if (controller.signal.aborted) return
-        if ('confirm' in result) {
-          setPrompt({ path: result.confirm, uncertain: result.uncertain })
-        } else {
-          setPrompt(undefined)
-          if ('directory' in result) folderOpener.current(result.directory, result.external)
-          else opener.current(result.path, false, result.preview)
-        }
+        setPrompt(undefined)
+        if ('directory' in result) folderOpener.current(result.directory, result.external)
+        else opener.current(result.path, false, result.preview)
       } catch (e) {
         if (!controller.signal.aborted && !(e instanceof ApiError && e.status === 401)) {
-          setPrompt({ path, error: message(e) })
+          setPrompt({ path, cwd, error: message(e) })
         }
       }
     },
@@ -139,11 +133,10 @@ export default function TerminalView({
           const label = term.buffer.active
             .getLine(range.start.y - 1)
             ?.translateToString(false, range.start.x - 1, range.end.x)
+          // An OSC 8 label can hide an unrelated destination. Resolve the
+          // visible path just like plain output instead of following that URI.
           if (label === file || label === uri) void locate(file)
-          else {
-            request.current?.abort()
-            setPrompt({ path: file })
-          }
+          else if (label) void locate(label, directoryAt(range.start.y))
         },
         hover: (_, uri) => {
           if (fileURI(uri)) host.title = hint
@@ -188,6 +181,10 @@ export default function TerminalView({
     })
     // Mark changes in the xterm write queue so they follow scrollback and reflow.
     const dirs: { marker: IMarker; base?: string }[] = []
+    function directoryAt(row: number) {
+      if (term.buffer.active.type !== 'normal') return
+      return dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < row)?.base
+    }
     let cleared = false
     function markDirectory(base?: string, offset = 0) {
       if (term.buffer.active.type !== 'normal') return
@@ -210,10 +207,7 @@ export default function TerminalView({
         const buffer = term.buffer.active
         callback(
           terminalLinks(buffer, y, term.cols).map(({ path, range }) => {
-            const cwd =
-              buffer.type === 'normal'
-                ? dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < range.start.y)?.base
-                : undefined
+            const cwd = directoryAt(range.start.y)
             const link: ILink = {
               text: path,
               range,
@@ -313,7 +307,7 @@ export default function TerminalView({
               request.current?.abort()
               setPrompt(next)
             }}
-            submit={() => void locate(prompt.path)}
+            submit={() => void locate(prompt.path, prompt.cwd)}
             cancel={cancel}
           />
         ) : (

@@ -81,8 +81,6 @@ pub struct Link {
     session: String,
     path: String,
     cwd: Option<PathBuf>,
-    #[serde(default)]
-    confirm: bool,
 }
 
 pub(crate) async fn shell_pid(state: &Path, project: &str, id: &str) -> Api<Option<u32>> {
@@ -103,65 +101,41 @@ pub async fn locate(State(app): State<Shared>, Json(q): Json<Link>) -> Api<Json<
     blocking(move || resolve_link(&app, &source, q, pid).map(Json)).await
 }
 
-// Resolve dot components lexically as well as on disk. A symlink can make
-// these two destinations differ even for a path ending in "..".
-fn matches_target(candidate: &Path, actual: &Path) -> bool {
-    let mut expected = PathBuf::new();
-    for part in candidate.components() {
-        if part == std::path::Component::ParentDir {
-            expected.pop();
-        } else {
-            expected.push(part);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if ["/tmp", "/var", "/etc"]
-        .iter()
-        .any(|base| expected.starts_with(base))
-        && let Ok(suffix) = expected.strip_prefix("/")
-        && Path::new("/private").join(suffix) == actual
-    {
-        return true;
-    }
-    expected == actual
-}
-
-fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<Value> {
+// A recorded directory belongs to this line. On restored screens it can be
+// absent, so try the live shell first and the workspace only on a miss.
+fn target_path(source: &Project, q: &Link, pid: Option<u32>) -> Api<PathBuf> {
     if q.path.is_empty() || q.path.contains(['\0', '\r', '\n']) || q.path.len() > 16384 {
         return Err(Error::bad("Invalid file path"));
     }
     let input = Path::new(&q.path);
-    let mut uncertain = false;
     let candidate = if input.is_absolute() {
         input.to_owned()
     } else if let Ok(rest) = input.strip_prefix("~") {
         dirs::home_dir()
             .ok_or_else(|| Error::bad("Home unavailable"))?
             .join(rest)
-    } else if let Some(cwd) = q.cwd.filter(|p| p.is_absolute()) {
+    } else if let Some(cwd) = q.cwd.as_ref().filter(|p| p.is_absolute()) {
         cwd.join(input)
     } else {
-        // The process cwd is a suggestion for the user, never evidence of
-        // where a historical line was printed.
-        uncertain = true;
-        pid.and_then(process_dir)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| source.path.clone())
-            .join(input)
+        if let Some(cwd) = pid.and_then(process_dir)
+            && cwd.is_absolute()
+            && cwd != source.path
+        {
+            match cwd.join(input).canonicalize() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                result => return Ok(result?),
+            }
+        }
+        source.path.join(input)
     };
-    let path = match candidate.canonicalize() {
-        Ok(path) => path,
-        Err(_) if uncertain => return Ok(json!({"confirm":candidate,"uncertain":true})),
-        Err(_) => return Err(Error::bad("File unavailable. Check the host path.")),
-    };
+    Ok(candidate.canonicalize()?)
+}
+
+fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<Value> {
+    // Apply access checks to the final target, including for symbolic links.
+    let path = target_path(source, &q, pid)?;
     if path.starts_with(&app.state) || app.workspaces.is_manifest(&path) {
         return Err(Error(StatusCode::FORBIDDEN, "Private OpenDeck file".into()));
-    }
-    if uncertain {
-        return Ok(json!({"confirm":path,"uncertain":true}));
-    }
-    if !matches_target(&candidate, &path) {
-        return Ok(json!({"confirm":path,"uncertain":false}));
     }
     let directory = path.is_dir();
     if !directory && !path.is_file() {
@@ -178,9 +152,6 @@ fn resolve_link(app: &App, source: &Project, q: Link, pid: Option<u32>) -> Api<V
         }
         source.open(&name)?;
         return Ok(json!({"path":name}));
-    }
-    if !q.confirm {
-        return Ok(json!({"confirm":path,"uncertain":false}));
     }
     if directory {
         return Ok(json!({"directory":path,"external":true}));

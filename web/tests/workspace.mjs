@@ -294,22 +294,9 @@ try {
   const linked = join(root, 'result 甲.jsonl')
   fs.writeFileSync(linked, '{"id":1}\n')
   fs.writeFileSync(join(root, 'sibling.txt'), 'separate')
-  const resolveLink = (path, opts = {}) =>
-    api(
-      'locate',
-      {},
-      {
-        project: added.id,
-        session: dynamic.id,
-        path,
-        ...opts,
-      },
-    )
-  assert.deepEqual(await resolveLink('first.txt', { cwd: newDir }), { path: 'first.txt' })
-  assert.equal((await resolveLink('../result 甲.jsonl', { cwd: newDir })).confirm, linked)
-  assert.equal((await resolveLink('~/result 甲.jsonl')).confirm, linked)
-  assert.equal((await resolveLink(linked)).confirm, linked)
-  const follow = (path, cwd) => resolveLink(path, { cwd, confirm: true })
+  const link = (path, cwd) => ({ project: added.id, session: dynamic.id, path, cwd })
+  const follow = (path, cwd) => api('locate', {}, link(path, cwd))
+  const failure = async (path, cwd) => (await request('locate', {}, link(path, cwd))).status
   const found = await follow(linked)
   assert.deepEqual(await follow('~/result 甲.jsonl'), found)
   assert.deepEqual(await follow('../result 甲.jsonl', newDir), found)
@@ -321,26 +308,38 @@ try {
   })
   assert.deepEqual(await follow(newDir), { directory: '', external: false })
   assert.deepEqual(await follow('../', newDir), { directory: root, external: true })
-  for (const path of [manifest, auth])
-    assert.equal(
-      (await request('locate', {}, { project: added.id, session: dynamic.id, path, confirm: true }))
-        .status,
-      403,
-    )
+  for (const path of [manifest, auth]) assert.equal(await failure(path), 403)
+  assert.equal(await failure('missing.lock'), 404)
   assert.equal((await request('locate', {}, { project, session: dynamic.id, path: linked })).status, 400)
   if (!win) {
     const redirected = join(newDir, 'alias.jsonl')
     fs.symlinkSync(linked, redirected)
-    assert.deepEqual(await follow(redirected), { confirm: linked, uncertain: false })
+    assert.deepEqual(await follow(redirected), found)
+    fs.symlinkSync(manifest, join(newDir, 'private.json'))
+    assert.equal(await failure('private.json', newDir), 403)
+    fs.writeFileSync(join(newDir, 'uv.lock'), 'workspace')
+    fs.writeFileSync(join(root, 'uv.lock'), 'shell')
     const shell = await attach(dynamic.id, added.id)
     assert.equal(shell.resetHadCwd, false)
     shell.send('input', 'cd .. && echo ready >cwd.ready\r')
     await eventually(() => fs.existsSync(join(base, 'cwd.ready')), 'changed working directory')
     await eventually(() => shell.cwd === root, 'live shell cwd')
     assert.deepEqual(await follow('result 甲.jsonl', shell.cwd), found)
-    const hint = await follow('result 甲.jsonl')
-    assert.equal(hint.uncertain, true)
-    assert.equal(hint.confirm, linked)
+    // A restored line has no cwd marker. A single request must open the file
+    // in the live shell directory, even if the workspace contains a namesake.
+    const restored = await follow('uv.lock')
+    assert.equal(restored.preview.root, root)
+    const lock = await api('text', { project: restored.preview.id, path: restored.path })
+    assert.equal(lock.text, 'shell')
+    assert.equal(lock.editable, false)
+    assert.deepEqual(await follow('uv.lock', newDir), { path: 'uv.lock' })
+    assert.deepEqual(await follow('result 甲.jsonl'), found)
+    assert.deepEqual(await follow('first.txt'), { path: 'first.txt' })
+    assert.equal(await failure('first.txt', root), 404)
+    assert.equal(await failure('missing.lock'), 404)
+    fs.symlinkSync(auth, join(root, 'blocked.lock'))
+    fs.writeFileSync(join(newDir, 'blocked.lock'), 'never fall back on access denial')
+    assert.equal(await failure('blocked.lock'), 403)
     shell.ws.close()
   }
   const single = { project: found.preview.id, path: found.path }
@@ -360,7 +359,7 @@ try {
   assert.equal((await change('remove', { id: added.id })).length, 2)
   assert.equal((await request('raw', single)).status, 403)
   console.log(
-    'PASS live shell cwd, folder jumps, direct read-only previews, ambiguous paths, JSONL and Range, no sibling, save or shell access',
+    'PASS live shell cwd, restored uv.lock, folder jumps, direct read-only previews, JSONL and Range, no sibling, save or shell access',
   )
   assert.equal((await request('text', extra)).status, 403)
   assert.equal((await request('sessions', { project: added.id })).status, 403)
