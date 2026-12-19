@@ -1,9 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check,
-  ChevronDown,
-  Folder,
-  HelpCircle,
   LogOut,
   PanelLeft,
   PanelBottom,
@@ -20,6 +16,8 @@ import {
 } from 'lucide-react'
 import {
   api,
+  ApiError,
+  updateWorkspaces,
   basename,
   load,
   persist,
@@ -33,11 +31,12 @@ import {
 } from './api'
 import { Brand, Icon, Menu, Presets, Loading, Resize, ErrorNote } from './ui'
 import Explorer from './Explorer'
+import { WorkspacePicker, type PickerView, type Choose } from './WorkspacePicker'
 import Viewer from './Viewer'
 const TerminalView = lazy(() => import('./TerminalView'))
 const Dataset = lazy(() => import('./Dataset'))
-type Tab = { path: string; object: boolean }
-const key = (t: Tab) => (t.object ? '@' : '/') + t.path
+type Tab = { path: string; object: boolean; preview?: Project }
+const key = (t: Tab) => (t.preview ? '#' + t.preview.id + '/' : t.object ? '@' : '/') + t.path
 const dim = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
 function age(created: number) {
   const s = Math.max(0, Date.now() / 1000 - created)
@@ -58,12 +57,16 @@ export default function Workspace({
 }: {
   info: Info
   project: Project
-  choose: (id: string) => void
+  choose: Choose
   logout: () => void
 }) {
   const cache = 'workspace.' + project.id
   const [stored] = useState(() =>
-    load<{ tabs: Tab[]; active: string; session: string }>(cache, { tabs: [], active: '', session: '' }),
+    load<{ tabs: Tab[]; active: string; session: string; place?: Place; visible?: boolean }>(cache, {
+      tabs: [],
+      active: '',
+      session: '',
+    }),
   )
   const [tabs, setTabs] = useState(stored.tabs),
     [active, select] = useState(stored.active)
@@ -87,8 +90,9 @@ export default function Workspace({
   const [left, showLeft] = useState(!compact),
     [right, showRight] = useState(!compact)
   const desktopPanels = useRef({ left: true, right: true })
-  const [place, placeAt] = useState<Place>('right')
-  const [visible, show] = useState(true)
+  const [place, placeAt] = useState<Place>(stored.place ?? 'right')
+  const [visible, show] = useState(stored.visible ?? true)
+  const [picker, setPicker] = useState<PickerView>(null)
   const [help, setHelp] = useState(false)
   const latest = useRef(0)
   const visited = useRef<string[]>([])
@@ -98,8 +102,8 @@ export default function Workspace({
   const main = place === 'main' && visible && !!session
   const bottom = place === 'bottom' && visible && !!session
   const open = useCallback<OpenFile>(
-    (path, object = false) => {
-      const tab = { path, object },
+    (path, object = false, preview) => {
+      const tab = { path, object, preview },
         match = key(tab)
       setTabs((prev) => (prev.some((t) => key(t) === match) ? prev : [...prev, tab]))
       select(match)
@@ -127,8 +131,13 @@ export default function Workspace({
     return () => c.abort()
   }, [project.id, stored])
   useEffect(() => {
-    persist(cache, { tabs, active, session: selected })
-  }, [cache, tabs, active, selected])
+    const saved = tabs.filter((t) => !t.preview)
+    const last = active.startsWith('#')
+      ? (visited.current.find((id) => saved.some((t) => key(t) === id)) ??
+        (saved.length ? key(saved.at(-1)!) : ''))
+      : active
+    persist(cache, { tabs: saved, active: last, session: selected, place, visible })
+  }, [cache, tabs, active, selected, place, visible])
   useEffect(() => {
     persist('panels', layout)
   }, [layout])
@@ -153,6 +162,7 @@ export default function Workspace({
     window.addEventListener('resize', listener)
     return () => window.removeEventListener('resize', listener)
   }, [])
+  const triedRestore = useRef(false)
   const reload = useCallback(async () => {
     const n = ++latest.current
     try {
@@ -160,9 +170,21 @@ export default function Workspace({
       if (n === latest.current) {
         setSessions(list)
         setOffline(false)
+        triedRestore.current = false
       }
-    } catch {
-      if (n === latest.current) setOffline(true)
+    } catch (e) {
+      if (n !== latest.current) return
+      setOffline(true)
+      // A Web restart leaves agentd running. Revalidate a remembered root
+      // once, without reopening paths someone has removed from the list.
+      if (e instanceof ApiError && e.status === 403 && !triedRestore.current) {
+        triedRestore.current = true
+        try {
+          await updateWorkspaces({ op: 'select', id: project.id })
+        } catch (err) {
+          setError(message(err))
+        }
+      }
     }
   }, [project.id])
   useEffect(() => {
@@ -268,45 +290,16 @@ export default function Workspace({
       <header className="appbar">
         <Brand />
         <i className="divider" />
-        <Menu
-          align="left"
-          label="Switch project"
-          buttonClass="project-button"
-          trigger={
-            <>
-              <Folder />
-              <span>{project.name}</span>
-              <ChevronDown />
-            </>
-          }
-        >
-          {info.projects.map((p) => (
-            <button
-              key={p.id}
-              title={p.root}
-              onClick={() => {
-                if (p.id !== project.id && clear()) choose(p.id)
-              }}
-            >
-              <Folder />
-              <span>{p.name}</span>
-              {project.id === p.id && <Check />}
-            </button>
-          ))}
-          <hr />
-          <button onClick={() => setHelp(true)}>
-            <HelpCircle />
-            Workspace details
-          </button>
-          <button
-            onClick={() => {
-              if (clear()) logout()
-            }}
-          >
-            <LogOut />
-            Sign out
-          </button>
-        </Menu>
+        <WorkspacePicker
+          projects={info.projects}
+          project={project}
+          view={picker}
+          setView={setPicker}
+          choose={choose}
+          canLeave={clear}
+          help={() => setHelp(true)}
+          logout={logout}
+        />
         <div className="flex" />
         <button className="connection" onClick={() => setHelp(true)}>
           {offline ? <WifiOff /> : <i className="dot live" />}
@@ -358,6 +351,7 @@ export default function Workspace({
         {left && (
           <aside className="left-panel" style={{ width: compact ? 'min(86vw,315px)' : leftSize }}>
             <Explorer
+              openFolder={() => setPicker('open')}
               project={project}
               objects={info.objects}
               selected={active.startsWith('@') ? active : active.slice(1)}
@@ -370,7 +364,10 @@ export default function Workspace({
           <div className="tabbar">
             {tabs.map((t) => (
               <div key={key(t)} className={'tab ' + (active === key(t) && !main ? 'active' : '')}>
-                <button title={t.path} onClick={() => open(t.path, t.object)}>
+                <button
+                  title={t.preview ? t.preview.root + '/' + t.path : t.path}
+                  onClick={() => open(t.path, t.object, t.preview)}
+                >
                   {dirty.includes(key(t)) ? '• ' : ''}
                   {basename(t.path)}
                 </button>
@@ -418,25 +415,31 @@ export default function Workspace({
               </div>
             )}
             {tabs.map((t) => {
+              const fileProject = t.preview ?? project
               const id = key(t),
                 here = active === id && !main
               // Open restored files on demand. Retain drafts and the most recent working set.
               if (active !== id && !visited.current.includes(id) && !dirty.includes(id)) return null
               return (
                 <section key={id} className="document" hidden={!here}>
+                  {t.preview && (
+                    <div className="external-file" title={t.preview.root + '/' + t.path}>
+                      Read only · {t.preview.root}/{t.path}
+                    </div>
+                  )}
                   <Suspense fallback={<Loading />}>
                     {isDataset(t.path) || t.object ? (
                       <Dataset
-                        source={{ project: project.id, path: t.path, object: t.object }}
-                        root={project.root}
-                        open={open}
+                        source={{ project: fileProject.id, path: t.path, object: t.object }}
+                        root={fileProject.root}
+                        open={t.preview ? undefined : open}
                         visible={here}
                       />
                     ) : (
                       <Viewer
-                        project={project}
+                        project={fileProject}
                         path={t.path}
-                        open={open}
+                        open={t.preview ? undefined : open}
                         visible={here}
                         dirty={(v) =>
                           setDirty((d) =>
@@ -542,8 +545,16 @@ export default function Workspace({
             </p>
             <h2>{project.name}</h2>
             <code>{project.root}</code>
-            <p>Start with one or more folders to switch projects.</p>
-            <code>opendeck serve ./research ./training</code>
+            <p>Use Open Folder to switch to another directory on this host.</p>
+            <button
+              className="secondary"
+              onClick={() => {
+                setHelp(false)
+                setPicker('manage')
+              }}
+            >
+              Manage Workspaces
+            </button>
             <p>Closing a view detaches the terminal. Use the stop button to end a running process.</p>
             <p>Terminals run with your host account’s permissions.</p>
             <button

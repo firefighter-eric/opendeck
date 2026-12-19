@@ -91,7 +91,11 @@ fn remote_error(_: reqwest::Error) -> Error {
     Error::bad("Object request failed. Check the manifest, network and URL expiry.")
 }
 fn open(a: &App, source: &Source, offset: u64, cancel: &AtomicBool) -> Api<Input> {
-    let p = a.project(&source.project)?;
+    let p = if source.object {
+        a.project(&source.project)?
+    } else {
+        a.reader(&source.project, &source.path)?
+    };
     let name = source.path.to_ascii_lowercase();
     let gz = name.ends_with(".gz");
     let zstd = name.ends_with(".zst") || name.ends_with(".zstd");
@@ -189,7 +193,7 @@ fn open(a: &App, source: &Source, offset: u64, cancel: &AtomicBool) -> Api<Input
 fn unchanged(a: &App, s: &Source, input: &Input) -> Api<()> {
     if let Some(f) = &input.original
         && (files::version(f)? != input.version
-            || files::version(&a.project(&s.project)?.open(&s.path)?)? != input.version)
+            || files::version(&a.reader(&s.project, &s.path)?.open(&s.path)?)? != input.version)
     {
         return Err(Error::conflict());
     }
@@ -448,7 +452,7 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
     Ok(())
 }
 fn start(a: Shared, q: Scan) -> Api<Json<Value>> {
-    a.project(&q.source.project)?;
+    a.reader(&q.source.project, &q.source.path)?;
     if q.source.version.is_none() || q.search.len() + q.field.len() + q.equals.len() > 8192 {
         return Err(Error::bad("Invalid scan"));
     }
@@ -538,7 +542,8 @@ mod tests {
         let app = App {
             state: dir.path().to_owned(),
             auth: auth::Auth::new(dir.path(), None, &[], &Default::default()).unwrap(),
-            projects: vec![p],
+            workspaces: workspaces::Workspaces::new(vec![p], None, dir.path().join("history.json")),
+            previews: links::Previews::default(),
             jobs: Jobs::default(),
             objects: Default::default(),
         };

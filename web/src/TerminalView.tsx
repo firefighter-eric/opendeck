@@ -1,10 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Terminal, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { Expand, PanelBottom, PanelRight, Square, X, ShieldAlert } from 'lucide-react'
-import { api, relative, url, type Project, type TerminalSession, type OpenFile, type Place } from './api'
+import {
+  api,
+  ApiError,
+  message,
+  url,
+  type Project,
+  type TerminalSession,
+  type OpenFile,
+  type Place,
+} from './api'
 import { Icon } from './ui'
+import { fileURI, terminalLinks } from './terminalLinks'
+import TerminalFile, { type FilePrompt } from './TerminalFile'
 
 function useLatest<T>(value: T) {
   const ref = useRef(value)
@@ -34,9 +45,43 @@ export default function TerminalView({
   const [status, setStatus] = useState('Connecting…'),
     [canWrite, setWrite] = useState(false),
     [gap, setGap] = useState(false)
-  const [locate, setLocate] = useState('')
+  const [prompt, setPrompt] = useState<FilePrompt>()
+  const request = useRef<AbortController | undefined>(undefined)
+  const cancel = useCallback(() => {
+    request.current?.abort()
+    setPrompt(undefined)
+  }, [])
   const opener = useLatest(open),
     claim = useRef(() => {})
+  const locate = useCallback(
+    async (path: string, cwd?: string, confirm = false) => {
+      request.current?.abort()
+      const controller = new AbortController()
+      request.current = controller
+      try {
+        const result = await api<
+          { confirm: string; uncertain: boolean } | { path: string; preview?: Project }
+        >(
+          'locate',
+          {},
+          { project: project.id, session: session.id, path, cwd, confirm },
+          AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+        )
+        if (controller.signal.aborted) return
+        if ('confirm' in result) {
+          setPrompt({ path: result.confirm, uncertain: result.uncertain })
+        } else {
+          setPrompt(undefined)
+          opener.current(result.path, false, result.preview)
+        }
+      } catch (e) {
+        if (!controller.signal.aborted && !(e instanceof ApiError && e.status === 401)) {
+          setPrompt({ path, error: message(e) })
+        }
+      }
+    },
+    [session.id, project.id, opener],
+  )
   const exited = session.exit !== null
   useEffect(() => {
     if (!el.current) return
@@ -63,7 +108,13 @@ export default function TerminalView({
       },
       allowProposedApi: true,
       allowTransparency: false,
-      linkHandler: { activate: () => {}, allowNonHttpProtocols: false },
+      linkHandler: {
+        activate: (_, uri) => {
+          const file = fileURI(uri)
+          if (file) void locate(file)
+        },
+        allowNonHttpProtocols: true,
+      },
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
@@ -100,69 +151,21 @@ export default function TerminalView({
     const dirs: { marker: IMarker; base?: string }[] = []
     term.parser.registerOscHandler(7, (raw) => {
       if (term.buffer.active.type !== 'normal') return false
-      let base: string | undefined
-      try {
-        const u = new URL(raw)
-        if (u.protocol === 'file:') {
-          const path = decodeURIComponent(u.pathname).replace(/\/$/, '')
-          base = relative('', path + '/__cwd__', project.root)
-        }
-      } catch {
-        /* Unknown path: ask rather than reusing an older working directory. */
-      }
+      const base = fileURI(raw)
       if (dirs.length >= 512) dirs.shift()?.marker.dispose()
       dirs.push({ marker: term.registerMarker(), base })
       return true
     })
     term.registerLinkProvider({
       provideLinks(y, callback) {
-        const line = term.buffer.active.getLine(y - 1)
-        if (!line) {
-          callback(undefined)
-          return
-        }
-        const source =
-          term.buffer.active.type === 'normal'
-            ? dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < y)?.base
-            : undefined
-        let text = ''
-        const cells: number[] = []
-        for (let x = 0; x < line.length; x++) {
-          const cell = line.getCell(x)
-          if (!cell || cell.getWidth() === 0) continue
-          const chars = cell.getChars() || ' '
-          for (let j = 0; j < chars.length; j++) cells.push(x + 1)
-          text += chars
-        }
-        const hits = Array.from(
-          text.matchAll(
-            /(["'])([^"'\n]+\.[A-Za-z0-9]{1,10})\1|(?:[^\s:'"<>(){}|]+\.[A-Za-z0-9]{1,10})(?=[:\s,;)}'"]|$)/gu,
-          ),
-        )
+        const buffer = term.buffer.active
         callback(
-          hits.map((hit) => {
-            const path = hit[2] ?? hit[0]
-            return {
-              text: path,
-              range: {
-                start: { x: cells[hit.index!], y },
-                end: { x: cells[hit.index! + hit[0].length - 1], y },
-              },
-              activate: () => {
-                const file = relative(source ?? '', path, project.root)
-                if (!file) {
-                  setLocate(path)
-                  return
-                }
-                if (!source && !path.startsWith('/') && !/^[a-z]:/i.test(path)) {
-                  setLocate(file)
-                  return
-                }
-                api('stat', { project: project.id, path: file })
-                  .then(() => opener.current(file))
-                  .catch(() => setLocate(path))
-              },
-            }
+          terminalLinks(buffer, y, term.cols).map(({ path, range }) => {
+            const cwd =
+              buffer.type === 'normal'
+                ? dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < range.start.y)?.base
+                : undefined
+            return { text: path, range, activate: () => void locate(path, cwd) }
           }),
         )
       },
@@ -211,12 +214,13 @@ export default function TerminalView({
     connect()
     return () => {
       stopped = true
+      request.current?.abort()
       clearTimeout(retry)
       obs.disconnect()
       socket?.close()
       term.dispose()
     }
-  }, [session.id, project.id, project.root, opener])
+  }, [session.id, project.id, locate])
   return (
     <div className="terminal-view">
       <div className="term-heading">
@@ -256,27 +260,13 @@ export default function TerminalView({
           Output skipped · current screen restored
         </button>
       )}
-      {locate && (
-        <form
-          className="locate"
-          onSubmit={(e) => {
-            e.preventDefault()
-            const p = relative('', locate, project.root)
-            if (p) {
-              opener.current(p)
-              setLocate('')
-            }
-          }}
-        >
-          <label>
-            Confirm project path
-            <input autoFocus value={locate} onChange={(e) => setLocate(e.target.value)} />
-          </label>
-          <button>Open</button>
-          <button type="button" onClick={() => setLocate('')}>
-            Cancel
-          </button>
-        </form>
+      {prompt && (
+        <TerminalFile
+          value={prompt}
+          edit={setPrompt}
+          submit={() => void locate(prompt.path, undefined, true)}
+          cancel={cancel}
+        />
       )}
       <div className="xterm-host" ref={el} />
     </div>

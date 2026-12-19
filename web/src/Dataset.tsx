@@ -112,10 +112,10 @@ export default function Dataset({
 }: {
   source: Source
   root: string
-  open: OpenFile
+  open?: OpenFile
   visible: boolean
 }) {
-  const cache = 'cursor.' + JSON.stringify(source)
+  const cache = open ? 'cursor.' + JSON.stringify(source) : null
   const [pos, setPos] = useState<Location>(() => load(cache, first))
   const [page, setPage] = useState<Page>()
   const [raw, setRaw] = useState(false),
@@ -222,7 +222,10 @@ export default function Dataset({
   })
   const row = rows.find((r) => r.line === selected) ?? rows[0]
   const value = useMemo(() => (row ? parsed(row) : null), [row])
-  const previews = useMemo(() => (object ? [] : mediaIn(value, path, root)), [value, path, root, object])
+  const previews = useMemo(
+    () => (object || !open ? [] : mediaIn(value, path, root)),
+    [value, path, root, object, open],
+  )
   useEffect(() => {
     if (!visible) return
     const i = rows.findIndex((r) => r.line === selected)
@@ -554,7 +557,7 @@ export default function Dataset({
               ) : (
                 <>
                   <Fields value={value} source={path} root={root} open={object ? undefined : open} />
-                  <RowMedia source={source} paths={previews} open={open} visible={visible} />
+                  {open && <RowMedia source={source} paths={previews} open={open} visible={visible} />}
                 </>
               )}
             </div>

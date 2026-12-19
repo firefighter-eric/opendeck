@@ -2,7 +2,9 @@ mod auth;
 mod data;
 mod files;
 mod ipc;
+mod links;
 mod terminal;
+mod workspaces;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -71,7 +73,8 @@ pub fn id() -> String {
 
 struct App {
     state: PathBuf,
-    projects: Vec<files::Project>,
+    workspaces: workspaces::Workspaces,
+    previews: links::Previews,
     auth: auth::Auth,
     jobs: data::Jobs,
     objects: data::Objects,
@@ -150,9 +153,12 @@ async fn asset(uri: Uri) -> Response {
 }
 
 async fn info(State(app): State<Shared>) -> Json<Value> {
-    Json(
-        json!({"projects":app.projects.iter().map(|p|json!({"id":p.id,"name":p.name,"root":p.path})).collect::<Vec<_>>(),"platform":std::env::consts::OS,"version":env!("CARGO_PKG_VERSION"),"objects":app.objects.keys().collect::<Vec<_>>() }),
-    )
+    Json(json!({
+        "projects": app.workspaces.list(),
+        "platform": std::env::consts::OS,
+        "version": env!("CARGO_PKG_VERSION"),
+        "objects": app.objects.keys().collect::<Vec<_>>()
+    }))
 }
 
 fn router(app: Shared) -> Router {
@@ -160,6 +166,8 @@ fn router(app: Shared) -> Router {
         .route("/api/info", get(info))
         .route("/api/pair", post(auth::pair))
         .route("/api/logout", post(auth::logout))
+        .route("/api/locate", post(links::locate))
+        .merge(workspaces::routes())
         .merge(terminal::routes())
         .merge(files::routes())
         .merge(data::routes())
@@ -209,46 +217,50 @@ async fn main() -> Result<()> {
         Action::Approve { code } => return auth::approve(&state, &code),
         Action::Retire => return ipc::management(&state, true).await,
         Action::Status => return ipc::management(&state, false).await,
-        Action::Serve { projects } if projects.is_empty() => vec![std::env::current_dir()?],
         Action::Serve { projects } => projects,
+    };
+    let manifest = cli.objects.as_ref().map(|p| p.canonicalize()).transpose()?;
+    // Starting from home (which normally contains the state directory) opens
+    // the folder chooser without making the entire home directory a project.
+    let roots = if roots.is_empty() {
+        let cwd = std::env::current_dir()?.canonicalize()?;
+        if workspaces::restriction(&cwd, &state, manifest.as_deref()).is_none() {
+            vec![cwd]
+        } else {
+            Vec::new()
+        }
+    } else {
+        roots
     };
     let mut projects = Vec::new();
     for root in roots {
         let p = files::Project::new(&root)
             .with_context(|| format!("Could not open {}", root.display()))?;
-        ensure!(
-            !p.path.starts_with(&state) && !state.starts_with(&p.path),
-            "Keep --state-dir outside your project roots"
-        );
+        if let Some(reason) = workspaces::restriction(&p.path, &state, manifest.as_deref()) {
+            anyhow::bail!("{reason}");
+        }
         ensure!(
             !projects.iter().any(|q: &files::Project| q.id == p.id),
             "Duplicate project"
         );
         projects.push(p);
     }
-    if let Some(manifest) = &cli.objects {
-        let manifest = manifest.canonicalize()?;
-        ensure!(
-            !projects.iter().any(|p| manifest.starts_with(&p.path)),
-            "Keep --objects outside your project roots"
-        );
-    }
-    let objects = data::objects(cli.objects.as_deref())?;
+    let objects = data::objects(manifest.as_deref())?;
     let auth = auth::Auth::new(&state, cli.origin, &projects, &objects)?;
+    let count = projects.len();
+    let workspaces = workspaces::Workspaces::new(projects, manifest, auth.history_path());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cli.port)).await?;
     let addr = listener.local_addr()?;
     ipc::ensure_daemon(&state).await?;
     let app = Arc::new(App {
         state,
-        projects,
+        workspaces,
         auth,
+        previews: links::Previews::default(),
         jobs: data::Jobs::default(),
         objects,
     });
-    println!(
-        "OpenDeck  http://{addr}  ·  {} project(s)",
-        app.projects.len()
-    );
+    println!("OpenDeck  http://{addr}  ·  {count} project(s)");
     println!("Open this address and approve the displayed pairing code on this host.");
     axum::serve(listener, router(app)).await?;
     Ok(())

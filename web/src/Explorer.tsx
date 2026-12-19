@@ -190,11 +190,13 @@ function SearchFiles({ project, query, open }: { project: Project; query: string
 export default function Explorer({
   project,
   objects,
+  openFolder,
   open,
   selected,
 }: {
   project: Project
   objects: string[]
+  openFolder: () => void
   selected: string
   open: OpenFile
 }) {
@@ -208,7 +210,7 @@ export default function Explorer({
   useEffect(() => persist(id, expanded), [expanded, id])
   useEffect(() => {
     function start(e: KeyboardEvent) {
-      if ((e.target as Element)?.closest?.('.terminal-view')) return
+      if ((e.target as Element)?.closest?.('.terminal-view, dialog')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'p') {
         e.preventDefault()
         search(true)
@@ -221,6 +223,9 @@ export default function Explorer({
     <section className="files">
       <div className="panel-heading">
         <h2>Files</h2>
+        <Icon label="Open Folder" onClick={openFolder}>
+          <FolderOpen />
+        </Icon>
         <Icon label={searching ? 'Close search' : 'Search files'} onClick={() => search(!searching)}>
           {searching ? <X /> : <Search />}
         </Icon>

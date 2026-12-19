@@ -15,7 +15,7 @@ use std::{
 };
 use tokio_util::io::ReaderStream;
 const PAGE: u64 = 2 * 1024 * 1024;
-const DIR_PAGE: usize = 200;
+pub const DIR_PAGE: usize = 200;
 
 pub fn project_id(path: &Path) -> String {
     blake3::hash(path.as_os_str().as_encoded_bytes()).to_hex()[..24].to_owned()
@@ -28,19 +28,12 @@ struct Listing {
 
 pub struct Project {
     pub id: String,
-    pub name: String,
     pub path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
     root: Dir,
     save_lock: Mutex<()>,
     listings: Mutex<std::collections::VecDeque<Listing>>,
-}
-impl App {
-    pub fn project(&self, id: &str) -> Api<&Project> {
-        self.projects
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or(Error(StatusCode::FORBIDDEN, "Unknown project".into()))
-    }
 }
 pub fn valid(path: &str) -> Api<()> {
     if path.contains('\0')
@@ -57,19 +50,37 @@ pub fn valid(path: &str) -> Api<()> {
 impl Project {
     pub fn new(path: &Path) -> Result<Self> {
         let path = path.canonicalize()?;
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        let root = Dir::open_ambient_dir(&path, ambient_authority())?;
+        #[cfg(unix)]
+        let identity = {
+            use cap_std::fs::MetadataExt;
+            use std::os::unix::fs::MetadataExt as _;
+            let opened = root.dir_metadata()?;
+            let current = std::fs::symlink_metadata(&path)?;
+            let identity = (opened.dev(), opened.ino());
+            ensure!(
+                current.is_dir()
+                    && identity == (current.dev(), current.ino())
+                    && path.canonicalize()? == path,
+                "Folder changed during open"
+            );
+            identity
+        };
         Ok(Self {
             id: project_id(&path),
-            name,
-            root: Dir::open_ambient_dir(&path, ambient_authority())?,
+            #[cfg(unix)]
+            identity,
+            root,
             path,
             save_lock: Mutex::new(()),
             listings: Mutex::default(),
         })
+    }
+    pub fn same_directory(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        return self.path == other.path && self.identity == other.identity;
+        #[cfg(not(unix))]
+        return self.path == other.path;
     }
     pub fn open(&self, path: &str) -> Api<File> {
         valid(path)?;
@@ -231,7 +242,7 @@ async fn save(State(a): State<Shared>, Json(q): Json<Save>) -> Api<Json<Value>> 
     blocking(move || a.project(&q.project)?.save(q)).await
 }
 fn opened(a: &App, q: &PathQuery) -> Api<(File, String, u64)> {
-    let file = a.project(&q.project)?.open(&q.path)?;
+    let file = a.reader(&q.project, &q.path)?.open(&q.path)?;
     let v = version(&file)?;
     if q.version.as_ref().is_some_and(|s| s != &v) {
         return Err(Error::conflict());
@@ -275,7 +286,7 @@ async fn text(State(a): State<Shared>, Query(q): Query<PathQuery>) -> Api<Json<V
         let text=read_text(&mut f,offset,size)?;
         if version(&f)?!=v{return Err(Error::conflict())}
         let end=offset+text.len() as u64;
-        Ok(Json(json!({"version":v,"text":text,"size":size,"start":offset,"end":end,"editable":size<=PAGE})))
+        Ok(Json(json!({"version":v,"text":text,"size":size,"start":offset,"end":end,"complete":size<=PAGE,"editable":size<=PAGE && !q.project.starts_with("preview-")})))
     }).await
 }
 

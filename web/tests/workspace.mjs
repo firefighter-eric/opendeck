@@ -87,7 +87,9 @@ const remote = http.createServer((req, res) => {
 remote.listen(0, '127.0.0.1')
 await once(remote, 'listening')
 const objectURL = 'http://127.0.0.1:' + remote.address().port
-const manifest = join(base, 'objects.json')
+const privateObjects = join(base, 'private')
+fs.mkdirSync(privateObjects)
+const manifest = join(privateObjects, 'objects.json')
 fs.writeFileSync(
   manifest,
   JSON.stringify({
@@ -105,8 +107,10 @@ const eventually = async (fn, label, limit = 15000) => {
   }
   throw Error('Timeout: ' + label)
 }
-async function start(exe) {
-  const p = spawn(exe, ['serve', project1, project2, '--port', '0', '--objects', manifest], {
+async function start(exe, fromHome = false) {
+  const projects = fromHome ? [] : [project1, project2, '--objects', manifest]
+  const p = spawn(exe, ['serve', ...projects, '--port', '0'], {
+    cwd: base,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -195,6 +199,15 @@ try {
       'Fixture',
     )
   }
+  const empty = await start(bin, true)
+  url = empty.origin
+  await pair()
+  assert.deepEqual((await api('info')).projects, [])
+  const [fromPicker] = await api('workspaces', {}, { op: 'open', path: project2 })
+  assert.deepEqual(await api('workspaces', {}, { op: 'remove', id: fromPicker.id }), [])
+  await halt(empty.p)
+  cookie = ''
+  console.log('PASS implicit home launch and closing the last workspace')
   const [one, two] = await Promise.all([start(bin), start(bin)])
   url = one.origin
   web = one.p
@@ -208,6 +221,8 @@ try {
   assert.match(script.headers.get('content-type'), /javascript/)
   assert.ok((await script.arrayBuffer()).byteLength > 0)
   assert.equal((await request('info')).status, 401)
+  for (const route of ['folders', 'workspaces', 'locate'])
+    assert.equal((await request(route, {}, { op: 'open', path: project1 })).status, 401)
   assert.equal(
     (await request('pair', {}, { nonce: 'x' }, { Origin: 'https://example.invalid' })).status,
     403,
@@ -222,12 +237,148 @@ try {
   project = info.projects[0].id
   other = info.projects[1].id
   assert.equal((await request('info', {}, null, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  const root = fs.realpathSync(base)
+  const newDir = join(base, '训练 samples')
+  fs.mkdirSync(newDir)
+  fs.writeFileSync(join(newDir, 'first.txt'), 'sample')
+  const change = (op, args) => api('workspaces', {}, { op, ...args })
+  const open = (path) => change('open', { path })
+  const folders = (path, cursor) => api('folders', {}, { path, cursor })
+  for (const route of ['folders', 'workspaces', 'locate'])
+    assert.equal(
+      (await request(route, {}, { op: 'open', path: newDir }, { Origin: 'https://example.invalid' }))
+        .status,
+      403,
+    )
+  const home = await folders('~')
+  assert.equal(home.path, root)
+  assert.ok(home.blocked)
+  assert.ok(home.folders.includes('训练 samples'))
+  assert.ok(!home.folders.includes('state'))
+  assert.deepEqual((await folders(newDir)).folders, [])
+  assert.equal((await folders(newDir)).parent, root)
+  for (const path of [
+    base,
+    env.OPENDECK_STATE,
+    auth,
+    privateObjects,
+    manifest,
+    'relative',
+    join(base, 'missing'),
+    join(project1, 'a b.txt'),
+  ])
+    assert.ok(!(await request('workspaces', {}, { op: 'open', path })).ok)
+  assert.equal((await request('folders', {}, { path: auth })).status, 403)
+  if (!win) {
+    fs.symlinkSync(env.OPENDECK_STATE, join(base, 'private-alias'))
+    assert.equal((await request('folders', {}, { path: join(base, 'private-alias') })).status, 403)
+    assert.equal(
+      (await request('workspaces', {}, { op: 'open', path: join(base, 'private-alias') })).status,
+      403,
+    )
+  }
+  assert.equal((await api('info')).projects.length, 2)
+  const [added] = await open('~/训练 samples')
+  assert.ok(added.opened)
+  assert.equal(added.name, '训练 samples')
+  assert.equal((await open(newDir)).length, 3)
+  const extra = { project: added.id, path: 'first.txt' }
+  assert.equal((await api('text', extra)).text, 'sample')
+  assert.equal((await request('text', { ...extra, path: '../private/objects.json' })).status, 400)
+  const dynamic = await api('sessions', {}, { project: added.id, op: 'create', preset: 'shell' })
+  const linked = join(root, 'result 甲.jsonl')
+  fs.writeFileSync(linked, '{"id":1}\n')
+  fs.writeFileSync(join(root, 'sibling.txt'), 'separate')
+  const resolveLink = (path, opts = {}) =>
+    api(
+      'locate',
+      {},
+      {
+        project: added.id,
+        session: dynamic.id,
+        path,
+        ...opts,
+      },
+    )
+  assert.deepEqual(await resolveLink('first.txt', { cwd: newDir }), { path: 'first.txt' })
+  assert.equal((await resolveLink('../result 甲.jsonl', { cwd: newDir })).confirm, linked)
+  assert.equal((await resolveLink('~/result 甲.jsonl')).confirm, linked)
+  assert.equal((await resolveLink(linked)).confirm, linked)
+  for (const path of [manifest, auth])
+    assert.equal(
+      (await request('locate', {}, { project: added.id, session: dynamic.id, path, confirm: true }))
+        .status,
+      403,
+    )
+  assert.equal((await request('locate', {}, { project, session: dynamic.id, path: linked })).status, 400)
+  if (!win) {
+    const shell = await attach(dynamic.id, added.id)
+    shell.send('input', 'cd .. && echo ready >cwd.ready\r')
+    await eventually(() => fs.existsSync(join(base, 'cwd.ready')), 'changed working directory')
+    const hint = await resolveLink('result 甲.jsonl')
+    assert.equal(hint.uncertain, true)
+    assert.equal(hint.confirm, linked)
+    shell.ws.close()
+  }
+  const found = await resolveLink(linked, { confirm: true })
+  const single = { project: found.preview.id, path: found.path }
+  const preview = await api('text', single)
+  assert.equal(preview.editable, false)
+  assert.equal(preview.complete, true)
+  assert.equal((await api('records', single)).rows.length, 1)
+  assert.equal((await request('raw', single, null, { Range: 'bytes=0-2' })).status, 206)
+  assert.equal((await request('raw', { ...single, path: 'sibling.txt' })).status, 403)
+  assert.equal(
+    (await request('text', {}, { ...single, version: preview.version, text: 'overwrite' })).status,
+    403,
+  )
+  for (const route of ['tree', 'sessions', 'diff'])
+    assert.equal((await request(route, single)).status, 403)
+  assert.equal((await api('info')).projects.length, 3)
+  assert.equal((await change('remove', { id: added.id })).length, 2)
+  assert.equal((await request('raw', single)).status, 403)
+  console.log(
+    'PASS terminal cwd suggestions, confirmed single-file preview, JSONL and Range, no sibling, save or shell access',
+  )
+  assert.equal((await request('text', extra)).status, 403)
+  assert.equal((await request('sessions', { project: added.id })).status, 403)
+  assert.equal(fs.readFileSync(join(newDir, 'first.txt'), 'utf8'), 'sample')
+  assert.equal((await open(newDir))[0].id, added.id)
+  assert.equal((await list(added.id))[0].pid, dynamic.pid)
+  await end(dynamic)
+  await eventually(
+    async () => (await list(added.id)).every((s) => s.exit !== null),
+    'dynamic shell exit',
+  )
+  const peers = join(base, 'peers')
+  fs.mkdirSync(peers)
+  for (let i = 0; i < 206; i++) fs.mkdirSync(join(peers, 'folder ' + i))
+  const firstFolders = await folders(peers)
+  assert.equal(firstFolders.folders.length, 200)
+  assert.equal((await request('folders', {}, { path: newDir, cursor: firstFolders.next })).status, 400)
+  const nextFolders = await folders(peers, firstFolders.next)
+  assert.equal(new Set([...firstFolders.folders, ...nextFolders.folders]).size, 206)
+  assert.equal(nextFolders.next, null)
+  assert.equal((await request('folders', {}, { path: peers, cursor: firstFolders.next })).status, 400)
+  const sameName = join(peers, '训练 samples')
+  fs.mkdirSync(sameName)
+  const [twin] = await open(sameName)
+  assert.notEqual(twin.id, added.id)
+  assert.equal((await change('select', { id: added.id }))[0].id, added.id)
+  fs.rmdirSync(sameName)
+  assert.equal((await request('workspaces', {}, { op: 'select', id: twin.id })).status, 404)
+  await change('remove', { id: twin.id })
+  console.log(
+    'PASS paired folder picker, scoped cursors, duplicate names, removal, shell continuity and stale paths',
+  )
   const bigDir = join(project1, 'many')
   fs.mkdirSync(bigDir)
   for (let i = 0; i < 409; i++) fs.writeFileSync(join(bigDir, i + '.txt'), '')
   const page1 = await api('tree', { project, path: 'many' })
   assert.equal(page1.entries.length, 200)
   assert.equal((await request('tree', { project: other, path: 'many', cursor: page1.next })).status, 400)
+  await change('select', { id: project })
+  await change('select', { id: added.id })
   const page2 = await api('tree', { project, path: 'many', cursor: page1.next })
   const page3 = await api('tree', { project, path: 'many', cursor: page2.next })
   assert.equal(
@@ -419,6 +570,14 @@ try {
   web = again.p
   url = again.origin
   assert.equal(JSON.parse(cli('status')).pid, daemon.pid)
+  const history = (await api('info')).projects
+  assert.equal(history[0].id, added.id)
+  assert.equal(history[0].opened, false)
+  assert.ok(!history.some((p) => p.id === twin.id))
+  assert.equal((await request('text', extra)).status, 403)
+  assert.ok((await change('select', { id: added.id }))[0].opened)
+  assert.equal((await api('text', extra)).text, 'sample')
+  console.log('PASS persisted history and lazy revalidation across Web restart')
   assert.equal((await list())[0].pid, term.pid)
   await eventually(() => fs.existsSync(join(project1, 'done.txt')), 'detached command completed')
   const restored = await attach(term.id)
