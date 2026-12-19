@@ -591,6 +591,10 @@ main,
 .xterm {
   height: 100%;
 }
+.xterm-host .xterm .xterm-viewport {
+  /* Keep the area below the last full terminal row in the light theme. */
+  background-color: #fff;
+}
 .bottom-panel {
   border-top: 1px solid var(--line);
   flex-shrink: 0;

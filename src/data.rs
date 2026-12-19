@@ -92,8 +92,9 @@ fn remote_error(_: reqwest::Error) -> Error {
 }
 fn open(a: &App, source: &Source, offset: u64, cancel: &AtomicBool) -> Api<Input> {
     let p = a.project(&source.project)?;
-    let gz = source.path.ends_with(".gz");
-    let zstd = source.path.ends_with(".zst") || source.path.ends_with(".zstd");
+    let name = source.path.to_ascii_lowercase();
+    let gz = name.ends_with(".gz");
+    let zstd = name.ends_with(".zst") || name.ends_with(".zstd");
     let mut sequential = gz || zstd;
     let start = if sequential { 0 } else { offset };
     let mut original = None;
@@ -267,10 +268,13 @@ fn record(
         partial,
     }))
 }
+type Anchors = Vec<(u64, u64)>;
+const MAX_ANCHORS: usize = 1_000_000;
+
 #[derive(Default)]
 pub struct Jobs {
     active: Mutex<HashMap<String, Arc<Job>>>,
-    indexes: Mutex<HashMap<String, Arc<Vec<u64>>>>,
+    indexes: Mutex<HashMap<String, Arc<Anchors>>>,
 }
 impl Source {
     fn key(&self, v: &str) -> String {
@@ -293,14 +297,13 @@ fn page(a: &App, q: Page, cancel: &AtomicBool) -> Api<Json<Value>> {
     if q.offset.is_none() && target > 1 {
         let key = s.key(s.version.as_deref().unwrap_or_default());
         let map = a.jobs.indexes.lock().unwrap();
-        let i = (target - 1) / STRIDE as u64;
-        offset = *map
+        let anchor = map
             .get(&key)
-            .and_then(|v| v.get(i as usize))
+            .and_then(|v| v[..v.partition_point(|&(n, _)| n <= target)].last())
             .ok_or(Error::bad(
                 "Build the index first or check the requested line",
             ))?;
-        line = i * STRIDE as u64 + 1;
+        (line, offset) = *anchor;
     }
     let mut input = open(a, s, offset, cancel)?;
     let mut rows = vec![];
@@ -308,7 +311,8 @@ fn page(a: &App, q: Page, cancel: &AtomicBool) -> Api<Json<Value>> {
     let mut skip = q.skip;
     let mut remaining = BUDGET;
     let limit = q.limit.unwrap_or(80).clamp(1, 200);
-    while rows.len() < limit && output < RESULT_LIMIT && remaining > 0 {
+    // Defer the next row if an ordinary record could straddle the read budget.
+    while rows.len() < limit && output < RESULT_LIMIT && remaining > ROW + 2 {
         let Some(piece) = record(&mut input.reader, offset, line, remaining, cancel)? else {
             break;
         };
@@ -375,7 +379,8 @@ fn matches(row: &Row, q: &Scan) -> bool {
 }
 fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
     let mut input = open(a, &q.source, 0, &job.cancel)?;
-    let mut index = vec![];
+    let mut index: Anchors = vec![];
+    let mut complete_index = true;
     let mut p = Progress {
         version: input.version.clone(),
         size: input.size,
@@ -392,8 +397,19 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
         usize::MAX,
         &job.cancel,
     )? {
-        if p.lines.is_multiple_of(STRIDE as u64) && index.len() < 2_000_000 {
-            index.push(p.bytes)
+        // Bound both line count and distance in bytes to the preceding anchor.
+        // A single very long line must never exhaust the next jump's entire budget.
+        if complete_index
+            && (p.lines.is_multiple_of(STRIDE as u64)
+                || index
+                    .last()
+                    .is_some_and(|&(_, bytes)| p.bytes - bytes >= (BUDGET / 2) as u64))
+        {
+            if index.len() < MAX_ANCHORS {
+                index.push((p.lines + 1, p.bytes));
+            } else {
+                complete_index = false;
+            }
         }
         p.bytes += piece.n as u64;
         p.lines += 1;
@@ -417,7 +433,7 @@ fn scan(a: &App, q: &Scan, job: &Job) -> Api<()> {
     }
     check(&job.cancel)?;
     unchanged(a, &q.source, &input)?;
-    if p.lines <= STRIDE as u64 * 2_000_000 {
+    if complete_index {
         let mut map = a.jobs.indexes.lock().unwrap();
         if map.len() >= 8
             && let Some(k) = map.keys().next().cloned()
@@ -504,4 +520,59 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/records", get(records))
         .route("/api/scan", post(launch).get(progress).delete(stop))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn versioned_pages_do_not_drop_rows_near_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let mut bytes = vec![b'x'; BUDGET - 64];
+        bytes.push(b'\n');
+        bytes.extend_from_slice(format!("\"{}\"\n42", "测".repeat(60)).as_bytes());
+        std::fs::write(root.join("rows.jsonl"), bytes).unwrap();
+        let p = files::Project::new(&root).unwrap();
+        let id = p.id.clone();
+        let app = App {
+            state: dir.path().to_owned(),
+            auth: auth::Auth::new(dir.path(), None, &[], &Default::default()).unwrap(),
+            projects: vec![p],
+            jobs: Jobs::default(),
+            objects: Default::default(),
+        };
+        let make = |offset: Option<u64>, line: u64, version: Option<String>| Page {
+            project: id.clone(),
+            path: "rows.jsonl".into(),
+            object: false,
+            version,
+            offset,
+            line: Some(line),
+            limit: None,
+            skip: false,
+        };
+        let r = page(&app, make(None, 1, None), &AtomicBool::default()).unwrap();
+        assert!(r["rows"][0]["truncated"].as_bool().unwrap());
+        assert_eq!(r["next"]["line"], 2);
+        let next = page(
+            &app,
+            make(
+                r["next"]["offset"].as_u64(),
+                2,
+                Some(r["version"].as_str().unwrap().into()),
+            ),
+            &AtomicBool::default(),
+        )
+        .unwrap();
+        assert_eq!(next["rows"][0]["invalid"], false);
+        assert_eq!(next["rows"][1]["raw"], "42");
+        assert_eq!(next["total"], 3);
+    }
+    #[test]
+    fn rejects_cancelled_read_before_filling_buffer() {
+        let mut reader = std::io::Cursor::new(b"{}\n");
+        assert!(record(&mut reader, 0, 1, BUDGET, &AtomicBool::new(true)).is_err());
+        assert_eq!(reader.position(), 0);
+    }
 }

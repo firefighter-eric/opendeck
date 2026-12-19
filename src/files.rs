@@ -20,12 +20,19 @@ const DIR_PAGE: usize = 200;
 pub fn project_id(path: &Path) -> String {
     blake3::hash(path.as_os_str().as_encoded_bytes()).to_hex()[..24].to_owned()
 }
+struct Listing {
+    key: String,
+    path: String,
+    entries: std::iter::Peekable<cap_std::fs::ReadDir>,
+}
+
 pub struct Project {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
     root: Dir,
     save_lock: Mutex<()>,
+    listings: Mutex<std::collections::VecDeque<Listing>>,
 }
 impl App {
     pub fn project(&self, id: &str) -> Api<&Project> {
@@ -61,6 +68,7 @@ impl Project {
             root: Dir::open_ambient_dir(&path, ambient_authority())?,
             path,
             save_lock: Mutex::new(()),
+            listings: Mutex::default(),
         })
     }
     pub fn open(&self, path: &str) -> Api<File> {
@@ -83,19 +91,25 @@ impl Project {
     }
     fn listing(&self, q: &PathQuery) -> Api<Json<Value>> {
         valid(&q.path)?;
-        let dir = if q.path.is_empty() {
-            self.root.try_clone()?
+        // Retain the directory iterator, so page N never rescans pages 1..N-1.
+        // Cursors are single-use and scoped to both the project and directory.
+        let mut entries = if let Some(cursor) = &q.cursor {
+            let mut listings = self.listings.lock().unwrap();
+            let i = listings
+                .iter()
+                .position(|l| &l.key == cursor && l.path == q.path)
+                .ok_or_else(|| Error::bad("Directory cursor expired. Reload the directory."))?;
+            listings.remove(i).unwrap().entries
         } else {
-            self.root.open_dir(&q.path)?
+            let dir = if q.path.is_empty() {
+                self.root.try_clone()?
+            } else {
+                self.root.open_dir(&q.path)?
+            };
+            dir.entries()?.peekable()
         };
         let mut children = vec![];
-        let start = q.offset.unwrap_or_default().min(usize::MAX as u64) as usize;
-        let mut next = None;
-        for (i, entry) in dir.entries()?.skip(start).take(DIR_PAGE + 1).enumerate() {
-            if i == DIR_PAGE {
-                next = Some(start + i);
-                break;
-            }
+        for entry in entries.by_ref().take(DIR_PAGE) {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -105,6 +119,18 @@ impl Project {
                 continue;
             }
             children.push(json!({"name":name,"dir":kind.is_dir()}));
+        }
+        let next = entries.peek().map(|_| id());
+        if let Some(key) = next.as_ref() {
+            let mut listings = self.listings.lock().unwrap();
+            if listings.len() >= 32 {
+                listings.pop_front();
+            }
+            listings.push_back(Listing {
+                key: key.clone(),
+                path: q.path.clone(),
+                entries,
+            });
         }
         Ok(Json(json!({"entries":children,"next":next})))
     }
@@ -177,6 +203,7 @@ struct PathQuery {
     project: String,
     #[serde(default)]
     path: String,
+    cursor: Option<String>,
     offset: Option<u64>,
     version: Option<String>,
 }

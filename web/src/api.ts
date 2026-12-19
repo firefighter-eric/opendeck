@@ -7,6 +7,7 @@ export type TerminalSession = {
   name: string
   created: number
   attached: boolean
+  shellState?: 'prompt' | 'running' | null
   bell: boolean
   exit: number | null
 }

@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { gzipSync } from 'node:zlib'
+import { gzipSync, zstdCompressSync } from 'node:zlib'
 import http from 'node:http'
 import WebSocket from 'ws'
 
@@ -32,7 +32,7 @@ const env = {
   ZDOTDIR: base,
   OPENDECK_STATE: join(base, 'state'),
   HOME: base,
-  ...(win ? {} : { SHELL: '/bin/sh' }),
+  ...(win ? {} : { SHELL: process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash' }),
 }
 if (testHerdr)
   fs.writeFileSync(
@@ -54,6 +54,7 @@ const data = Array.from({ length: 1400 }, (_, i) =>
 ).join('\n')
 write('data.jsonl', data)
 write('data.jsonl.gz', gzipSync(data))
+write('data.jsonl.zst', zstdCompressSync(data))
 write('a b.txt', 'abc')
 write(
   'broken.jsonl',
@@ -69,11 +70,13 @@ let cookie = '',
   project = '',
   web
 const bytes = Buffer.from(data)
+let edition = 1
 const remote = http.createServer((req, res) => {
+  if (req.url === '/missing') return res.writeHead(404).end()
   const start = Number((req.headers.range || '').match(/bytes=(\d+)/)?.[1] || 0)
   const full = req.url === '/sequential'
   res.writeHead(full ? 200 : 206, {
-    ETag: '"edition-1"',
+    ETag: '"edition-' + edition + '"',
     'Content-Length': bytes.length - (full ? 0 : start),
     ...(!full
       ? { 'Content-Range': 'bytes ' + start + '-' + (bytes.length - 1) + '/' + bytes.length }
@@ -87,7 +90,11 @@ const objectURL = 'http://127.0.0.1:' + remote.address().port
 const manifest = join(base, 'objects.json')
 fs.writeFileSync(
   manifest,
-  JSON.stringify({ 'remote.jsonl': objectURL, 'stream.jsonl': objectURL + '/sequential' }),
+  JSON.stringify({
+    'remote.jsonl': objectURL,
+    'stream.jsonl': objectURL + '/sequential',
+    'missing.jsonl': objectURL + '/missing',
+  }),
 )
 const eventually = async (fn, label, limit = 15000) => {
   const start = Date.now()
@@ -142,9 +149,9 @@ async function pair() {
   assert.ok((await response.json()).ready)
   cookie = response.headers.get('set-cookie').split(';')[0]
 }
-async function attach(id) {
+async function attach(id, target = project) {
   const ws = new WebSocket(
-    url.replace('http:', 'ws:') + '/api/attach?' + new URLSearchParams({ project, id }),
+    url.replace('http:', 'ws:') + '/api/attach?' + new URLSearchParams({ project: target, id }),
     { origin: url, headers: { cookie } },
   )
   clients.add(ws)
@@ -159,28 +166,87 @@ async function attach(id) {
   await eventually(() => state.owner !== null, 'initial terminal screen')
   return state
 }
-const list = () => api('sessions', { project })
-const end = async (s) => api('sessions', {}, { op: 'end', project, id: s.id })
+const list = (target = project) => api('sessions', { project: target })
+const end = async (s) => api('sessions', {}, { op: 'end', project: s.project, id: s.id })
+let other
 try {
+  const unsafeManifest = join(project1, 'objects.json')
+  fs.copyFileSync(manifest, unsafeManifest)
+  assert.throws(
+    () =>
+      execFileSync(bin, ['serve', project1, '--port', '0', '--objects', unsafeManifest], {
+        env,
+        timeout: 3000,
+        stdio: 'pipe',
+      }),
+    (e) => e.stderr.toString().includes('Keep --objects outside'),
+  )
+  if (process.platform === 'darwin') {
+    const git = (...args) => execFileSync('git', ['-C', project1, ...args], { env, stdio: 'pipe' })
+    git('init', '-q')
+    git('add', '--', 'a b.txt')
+    git(
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-qm',
+      'Fixture',
+    )
+  }
   const [one, two] = await Promise.all([start(bin), start(bin)])
   url = one.origin
   web = one.p
   await halt(two.p)
+  const html = await (await fetch(url)).text()
+  assert.match(html, /<title>OpenDeck<\/title>/)
+  const entry = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
+  assert.ok(entry, 'release HTML must reference a bundled entrypoint')
+  const script = await fetch(url + entry)
+  assert.equal(script.status, 200)
+  assert.match(script.headers.get('content-type'), /javascript/)
+  assert.ok((await script.arrayBuffer()).byteLength > 0)
   assert.equal((await request('info')).status, 401)
   assert.equal(
     (await request('pair', {}, { nonce: 'x' }, { Origin: 'https://example.invalid' })).status,
     403,
   )
   await pair()
+  const auth = join(env.OPENDECK_STATE, 'auth')
+  for (const f of fs.readdirSync(auth).filter((f) => f.startsWith('session-')))
+    fs.utimesSync(join(auth, f), 1, 1)
+  assert.equal((await request('info')).status, 401)
+  await pair()
   const info = await api('info')
   project = info.projects[0].id
-  const other = info.projects[1].id
+  other = info.projects[1].id
+  assert.equal((await request('info', {}, null, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  const bigDir = join(project1, 'many')
+  fs.mkdirSync(bigDir)
+  for (let i = 0; i < 409; i++) fs.writeFileSync(join(bigDir, i + '.txt'), '')
+  const page1 = await api('tree', { project, path: 'many' })
+  assert.equal(page1.entries.length, 200)
+  assert.equal((await request('tree', { project: other, path: 'many', cursor: page1.next })).status, 400)
+  const page2 = await api('tree', { project, path: 'many', cursor: page1.next })
+  const page3 = await api('tree', { project, path: 'many', cursor: page2.next })
+  assert.equal(
+    new Set([...page1.entries, ...page2.entries, ...page3.entries].map((x) => x.name)).size,
+    409,
+  )
+  assert.equal(page3.next, null)
   const p = { project, path: 'a b.txt' }
   assert.equal((await request('text', { ...p, path: '../objects.json' })).status, 400)
   assert.equal((await request('text', { ...p, project: other })).status, 404)
   const doc = await api('text', p)
   assert.equal(doc.text, 'abc')
   await api('text', {}, { ...p, text: 'new', version: doc.version })
+  if (process.platform === 'darwin') {
+    const diff = (await api('diff', p)).diff
+    assert.match(diff, /-abc/)
+    assert.match(diff, /\+new/)
+    console.log('PASS Git HEAD diff for path with spaces')
+  }
   assert.equal((await request('text', {}, { ...p, text: 'stale', version: doc.version })).status, 409)
   const media = await request('raw', { project, path: 'large.mp4' }, null, {
     Range: 'bytes=1073741800-',
@@ -192,13 +258,21 @@ try {
     416,
   )
   console.log('PASS host pairing, project boundaries, optimistic save, 1 GiB sparse media range')
-  for (const path of ['data.jsonl', 'data.jsonl.gz', 'remote.jsonl', 'stream.jsonl']) {
+  for (const path of ['data.jsonl', 'data.jsonl.gz', 'data.jsonl.zst', 'remote.jsonl', 'stream.jsonl']) {
     const src = { project, path, object: path === 'remote.jsonl' || path === 'stream.jsonl' }
     const first = await api('records', { ...src, limit: 7 })
     const second = await api('records', { ...src, version: first.version, ...first.next, limit: 7 })
     assert.equal(JSON.parse(second.rows[0].raw).id, 7)
-    assert.equal(first.sequential, path.endsWith('gz') || path.startsWith('stream'))
+    assert.equal(first.sequential, /\.(gz|zst)$/.test(path) || path.startsWith('stream'))
+    if (src.object) {
+      edition++
+      assert.equal(
+        (await request('records', { ...src, version: first.version, ...first.next })).status,
+        409,
+      )
+    }
   }
+  assert.equal((await request('records', { project, path: 'missing.jsonl', object: true })).status, 400)
   const prefix = data + '\n'
   let expected
   for (const length of [prefix.length * 4, 8 * 1024 ** 3]) {
@@ -276,16 +350,49 @@ try {
     [4],
   )
   assert.equal(b.total, 4)
+  const indexBroken = await api('scan', {}, { ...broken, version: a.version })
+  await eventually(
+    async () => (await api('scan', { id: indexBroken.id })).indexed,
+    'index after oversized row',
+  )
+  const afterLong = await api('records', { ...broken, version: a.version, line: 4 })
+  assert.equal(afterLong.rows[0]?.raw, '42')
   console.log(
-    'PASS gzip, HTTP range / sequential objects, filters, line index, stale cursors, split UTF-8, bad and 9 MiB rows',
+    'PASS gzip, zstd, HTTP range / sequential objects, filters, line index, stale cursors, split UTF-8, bad and 9 MiB rows',
   )
   const term = await api('sessions', {}, { project, op: 'create', preset: 'shell' })
   assert.equal((await api('sessions', { project: other })).length, 0)
+  const attachURL =
+    url.replace('http:', 'ws:') + '/api/attach?' + new URLSearchParams({ project, id: term.id })
+  for (const [origin, auth, code] of [
+    ['https://example.invalid', cookie, 403],
+    [url, '', 401],
+  ]) {
+    const denied = new WebSocket(attachURL, { origin, headers: { Cookie: auth } })
+    await assert.rejects(
+      once(denied, 'open', { signal: AbortSignal.timeout(5000) }),
+      new RegExp('response: ' + code),
+    )
+  }
   const daemon = JSON.parse(cli('status'))
   assert.equal(daemon.active, 1)
   assert.throws(() => cli('retire'))
   const primary = await attach(term.id),
     second = await attach(term.id)
+  const sibling = await api('sessions', {}, { project: other, op: 'create', preset: 'shell' })
+  const siblingClient = await attach(sibling.id, other)
+  assert.notEqual(term.pid, sibling.pid)
+  assert.equal((await list(other))[0].id, sibling.id)
+  assert.equal((await list()).length, 1)
+  siblingClient.send('input', 'echo sibling >only-here.txt\r')
+  await eventually(() => fs.existsSync(join(project2, 'only-here.txt')), 'second project input')
+  assert.ok(!fs.existsSync(join(project1, 'only-here.txt')))
+  await api('sessions', {}, { project, op: 'end', id: sibling.id })
+  assert.equal((await list(other))[0].exit, null)
+  siblingClient.send('input', 'exit\r')
+  await eventually(async () => (await list(other))[0].exit !== null, 'second project exit')
+  await end(sibling)
+  console.log('PASS concurrent shells in two projects, independent input and termination')
   assert.ok(primary.owner)
   assert.ok(!second.owner)
   second.send('claim')
@@ -349,7 +456,8 @@ try {
   remote.close()
   if (cookie)
     try {
-      for (const s of await list()) if (s.exit === null) await end(s)
+      for (const target of [project, other].filter(Boolean))
+        for (const s of await list(target)) if (s.exit === null) await end(s)
     } catch {}
   for (const p of servers) await halt(p)
   try {

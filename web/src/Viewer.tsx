@@ -55,7 +55,7 @@ function Media({
 }) {
   const [zoom, set] = useState(0),
     [error, fail] = useState('')
-  const ref = useRef<HTMLVideoElement | null>(null)
+  const ref = useRef<HTMLMediaElement | null>(null)
   const ext = extension(path)
   useEffect(() => {
     if (!visible) ref.current?.pause()
@@ -105,11 +105,16 @@ function Media({
             onDoubleClick={() => set(zoom ? 0 : 2)}
           />
         ) : videoExt.includes(ext) ? (
-          <video ref={ref} {...media} />
+          <video
+            ref={(el) => {
+              ref.current = el
+            }}
+            {...media}
+          />
         ) : (
           <audio
             ref={(el) => {
-              ref.current = el as HTMLVideoElement | null
+              ref.current = el
             }}
             {...media}
           />
@@ -240,6 +245,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
   useEffect(() => {
     if (!visible) return
     function key(e: KeyboardEvent) {
+      if ((e.target as Element)?.closest?.('.terminal-view')) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
         void save()

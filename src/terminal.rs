@@ -24,8 +24,33 @@ use tokio::{
 
 const HISTORY: usize = 512 * 1024;
 const MAX_SESSIONS: usize = 48;
+#[derive(Default)]
+struct Indicators {
+    bell: bool,
+    shell_state: Option<&'static str>,
+}
+impl vt100::Callbacks for Indicators {
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // OSC 133 shell integration is explicit evidence about the shell prompt only.
+        if params.first() == Some(&b"133".as_slice()) {
+            match params.get(1).copied() {
+                Some(b"A" | b"B") => self.shell_state = Some("prompt"),
+                Some(b"C") => self.shell_state = Some("running"),
+                Some(b"D") => self.shell_state = None,
+                _ => {}
+            }
+        }
+    }
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.bell = true;
+    }
+    fn visual_bell(&mut self, _: &mut vt100::Screen) {
+        self.bell = true;
+    }
+}
+
 struct Screen {
-    parser: vt100::Parser,
+    parser: vt100::Parser<Indicators>,
     seq: u64,
     chunks: VecDeque<(u64, Vec<u8>)>,
     bytes: usize,
@@ -36,7 +61,7 @@ struct Screen {
 impl Screen {
     fn new() -> Self {
         Self {
-            parser: vt100::Parser::new(24, 80, 0),
+            parser: vt100::Parser::new_with_callbacks(24, 80, 0, Indicators::default()),
             seq: 0,
             chunks: VecDeque::new(),
             bytes: 0,
@@ -49,7 +74,7 @@ impl Screen {
         self.parser.process(data);
         self.seq += 1;
         self.bytes += data.len();
-        self.bell |= data.contains(&7);
+        self.bell |= std::mem::take(&mut self.parser.callbacks_mut().bell);
         self.chunks.push_back((self.seq, data.to_owned()));
         while self.bytes > HISTORY || self.chunks.len() > 2048 {
             self.bytes -= self.chunks.pop_front().unwrap().1.len()
@@ -181,7 +206,7 @@ impl Session {
     fn info(&self) -> Value {
         let sc = self.screen.lock().unwrap();
         json!({"id":self.id,"name":self.name,"pid":self.pid,"created":self.created,
-            "bell":sc.bell,"exit":sc.exit,"attached":sc.owner.is_some(),"project":self.project})
+            "bell":sc.bell,"shellState":sc.parser.callbacks().shell_state,"exit":sc.exit,"attached":sc.owner.is_some(),"project":self.project})
     }
     fn update(&self, client: &str, op: Command) -> Result<()> {
         let mut sc = self.screen.lock().unwrap();
@@ -468,6 +493,18 @@ async fn bridge(ws: WebSocket, stream: ipc::Stream, a: Shared, h: HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn title_terminator_does_not_raise_an_alert() {
+        let mut s = Screen::new();
+        s.push(b"\x1b]0;Title\x07");
+        assert!(!s.bell);
+        s.push(b"\x1b]133;A\x07");
+        assert_eq!(s.parser.callbacks().shell_state, Some("prompt"));
+        s.push(b"\x1b]133;C\x07");
+        assert_eq!(s.parser.callbacks().shell_state, Some("running"));
+        s.push(b"\x07");
+        assert!(s.bell);
+    }
     #[test]
     fn screen_and_delta() {
         let mut s = Screen::new();

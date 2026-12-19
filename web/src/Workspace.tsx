@@ -62,15 +62,16 @@ export default function Workspace({
   logout: () => void
 }) {
   const cache = 'workspace.' + project.id
-  const stored = useRef(
+  const [stored] = useState(() =>
     load<{ tabs: Tab[]; active: string; session: string }>(cache, { tabs: [], active: '', session: '' }),
-  ).current
+  )
   const [tabs, setTabs] = useState(stored.tabs),
     [active, select] = useState(stored.active)
   const [dirty, setDirty] = useState<string[]>([])
   const [sessions, setSessions] = useState<TerminalSession[]>([]),
     [selected, pick] = useState(stored.session)
   const session = sessions.find((s) => s.id === selected)
+  const alerts = sessions.filter((s) => s.bell && s.exit === null).length
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [offline, setOffline] = useState(false)
@@ -85,10 +86,15 @@ export default function Workspace({
   )
   const [left, showLeft] = useState(!compact),
     [right, showRight] = useState(!compact)
+  const desktopPanels = useRef({ left: true, right: true })
   const [place, placeAt] = useState<Place>('right')
   const [visible, show] = useState(true)
   const [help, setHelp] = useState(false)
   const latest = useRef(0)
+  const visited = useRef<string[]>([])
+  useEffect(() => {
+    if (active) visited.current = [active, ...visited.current.filter((t) => t !== active)].slice(0, 8)
+  }, [active])
   const main = place === 'main' && visible && !!session
   const bottom = place === 'bottom' && visible && !!session
   const open = useCallback<OpenFile>(
@@ -132,12 +138,17 @@ export default function Workspace({
     document.querySelector('.tab.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [active, project.name, main, session?.name])
   useEffect(() => {
+    if (!compact) desktopPanels.current = { left, right }
+  }, [compact, left, right])
+  useEffect(() => {
+    let wasCompact = window.innerWidth < 920
     const listener = () => {
+      const nowCompact = window.innerWidth < 920
       setWidth(window.innerWidth)
-      if (window.innerWidth < 920) {
-        showLeft(false)
-        showRight(false)
-      }
+      if (nowCompact === wasCompact) return
+      wasCompact = nowCompact
+      showLeft(!nowCompact && desktopPanels.current.left)
+      showRight(!nowCompact && desktopPanels.current.right)
     }
     window.addEventListener('resize', listener)
     return () => window.removeEventListener('resize', listener)
@@ -177,7 +188,12 @@ export default function Workspace({
     if (dirty.includes(id) && !confirm('Discard unsaved changes to ' + basename(id) + '?')) return
     setDirty((d) => d.filter((x) => x !== id))
     const others = tabs.filter((t) => key(t) !== id)
-    if (active === id) select(others.length ? key(others.at(-1)!) : '')
+    visited.current = visited.current.filter((t) => t !== id)
+    if (active === id)
+      select(
+        visited.current.find((t) => others.some((tab) => key(tab) === t)) ??
+          (others.length ? key(others.at(-1)!) : ''),
+      )
     setTabs(others)
   }
   const move = (p: Place) => {
@@ -224,6 +240,7 @@ export default function Workspace({
     visible && (
       <Suspense fallback={<Loading />}>
         <TerminalView
+          key={session.id}
           session={session}
           project={project}
           open={open}
@@ -310,6 +327,18 @@ export default function Workspace({
         >
           <PanelBottom />
         </Icon>
+        {alerts > 0 && (
+          <button
+            className="row"
+            onClick={() => {
+              showRight(true)
+              if (compact) showLeft(false)
+            }}
+          >
+            <i className="dot attention" />
+            {alerts} {alerts === 1 ? 'alert' : 'alerts'}
+          </button>
+        )}
         <Icon label="Toggle sessions" aria-pressed={right} onClick={() => toggleSide('right')}>
           <PanelRight />
         </Icon>
@@ -391,6 +420,8 @@ export default function Workspace({
             {tabs.map((t) => {
               const id = key(t),
                 here = active === id && !main
+              // Open restored files on demand. Retain drafts and the most recent working set.
+              if (active !== id && !visited.current.includes(id) && !dirty.includes(id)) return null
               return (
                 <section key={id} className="document" hidden={!here}>
                   <Suspense fallback={<Loading />}>
@@ -470,7 +501,11 @@ export default function Workspace({
                         : 'Exit ' + s.exit
                       : s.bell
                         ? 'Alert'
-                        : age(s.created)}
+                        : s.shellState === 'prompt'
+                          ? 'At prompt'
+                          : s.shellState === 'running'
+                            ? 'Running'
+                            : age(s.created)}
                   </small>
                 </button>
               ))}

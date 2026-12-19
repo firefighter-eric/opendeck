@@ -226,6 +226,13 @@ async fn main() -> Result<()> {
         );
         projects.push(p);
     }
+    if let Some(manifest) = &cli.objects {
+        let manifest = manifest.canonicalize()?;
+        ensure!(
+            !projects.iter().any(|p| manifest.starts_with(&p.path)),
+            "Keep --objects outside your project roots"
+        );
+    }
     let objects = data::objects(cli.objects.as_deref())?;
     let auth = auth::Auth::new(&state, cli.origin, &projects, &objects)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cli.port)).await?;

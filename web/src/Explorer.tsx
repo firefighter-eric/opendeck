@@ -6,7 +6,7 @@ interface Entry {
   name: string
   dir: boolean
 }
-type Page = { entries: Entry[]; next: number | null }
+type Page = { entries: Entry[]; next: string | null }
 type TreeProps = {
   project: Project
   selected: string
@@ -17,19 +17,19 @@ type TreeProps = {
 function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: number }) {
   const [children, setChildren] = useState<Entry[]>([]),
     [error, setError] = useState(''),
-    [next, setNext] = useState<number | null>(0),
-    [offset, jump] = useState(0),
+    [next, setNext] = useState<string | null>(null),
+    [cursor, jump] = useState<string | null>(null),
     [busy, setBusy] = useState(true),
     [key, retry] = useState(0)
   useEffect(() => {
     const abort = new AbortController()
     setBusy(true)
     setError('')
-    api<Page>('tree', { project: ctx.project.id, path, offset }, undefined, abort.signal)
+    api<Page>('tree', { project: ctx.project.id, path, cursor }, undefined, abort.signal)
       .then((p) => {
         if (abort.signal.aborted) return
         setChildren((prev) =>
-          (offset ? [...prev, ...p.entries] : p.entries).sort(
+          (cursor ? [...prev, ...p.entries] : p.entries).sort(
             (a, b) =>
               Number(b.dir) - Number(a.dir) ||
               a.name.localeCompare(b.name, undefined, { numeric: true }),
@@ -44,7 +44,7 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
         if (!abort.signal.aborted) setBusy(false)
       })
     return () => abort.abort()
-  }, [ctx.project.id, path, offset, key])
+  }, [ctx.project.id, path, cursor, key])
   return (
     <>
       {children.map((e) => {
@@ -78,7 +78,13 @@ function Branch({ path, depth, ...ctx }: TreeProps & { path: string; depth: numb
       })}
       {busy && <Loading />}
       {error ? (
-        <ErrorNote text={error} retry={() => retry((v) => v + 1)} />
+        <ErrorNote
+          text={error}
+          retry={() => {
+            jump(null)
+            retry((v) => v + 1)
+          }}
+        />
       ) : (
         !busy &&
         next !== null && (
@@ -115,16 +121,16 @@ function SearchFiles({ project, query, open }: { project: Project; query: string
       let skipped = 0
       while (stack.length && !c.signal.aborted) {
         const path = stack.pop()!
-        let offset: number | null = 0
+        let cursor: string | null = null
         do {
           try {
             const page: Page = await api<Page>(
               'tree',
-              { project: project.id, path, offset },
+              { project: project.id, path, cursor },
               undefined,
               c.signal,
             )
-            offset = page.next
+            cursor = page.next
             for (const e of page.entries) {
               const file = (path ? path + '/' : '') + e.name
               if (e.dir) {
@@ -142,10 +148,14 @@ function SearchFiles({ project, query, open }: { project: Project; query: string
             skipped++
             break
           }
-        } while (offset != null && !c.signal.aborted)
+        } while (cursor != null && !c.signal.aborted)
       }
       if (!c.signal.aborted)
-        setStatus(found.length + ' matches' + (skipped ? ' · ' + skipped + ' folders skipped' : ''))
+        setStatus(
+          found.length +
+            (found.length === 1 ? ' match' : ' matches') +
+            (skipped ? ' · ' + skipped + ' folders skipped' : ''),
+        )
     }
     const timer = setTimeout(run, 280)
     return () => {
@@ -198,6 +208,7 @@ export default function Explorer({
   useEffect(() => persist(id, expanded), [expanded, id])
   useEffect(() => {
     function start(e: KeyboardEvent) {
+      if ((e.target as Element)?.closest?.('.terminal-view')) return
       if ((e.metaKey || e.ctrlKey) && e.key === 'p') {
         e.preventDefault()
         search(true)

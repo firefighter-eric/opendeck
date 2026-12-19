@@ -1,0 +1,71 @@
+# 验证记录
+
+[运行指南](guide.md) · [待验收项](../TODO.md) · [PR #2](https://github.com/firefighter-eric/opendeck/pull/2) · [自动检查](https://github.com/firefighter-eric/opendeck/actions/workflows/checks.yml)
+
+## 复现
+
+在仓库根目录按顺序执行。测试创建临时的用户目录、项目、状态和回环监听端口。请保留足够的可用空间，并使用支持稀疏文件的文件系统。
+
+```sh
+npm ci --prefix web
+npm --prefix web test
+npm --prefix web run build
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+cargo build --locked --release
+node web/tests/workspace.mjs target/release/opendeck
+node web/tests/proxy.mjs target/release/opendeck
+```
+
+前端构建包括 TypeScript 类型检查。代理用例需要 OpenSSL，生成临时测试证书，只让此次测试客户端信任它。集成测试通过真实 HTTP、WebSocket 和 PTY 验证构建产物。需要 Node 24 或更高版本运行测试。
+
+若已装 Herdr，可以追加以下步骤。脚本仅创建和关闭带随机名的测试会话。第二个可执行文件负责重启 Web，可以替换为待验证的新版本。
+
+```sh
+cargo build --locked
+OPENDECK_TEST_HERDR=1 node web/tests/workspace.mjs target/debug/opendeck target/release/opendeck
+```
+
+## Docker 验证 Linux
+
+在有 Docker 的环境从仓库根目录执行，也可直接查看 GitHub Actions 中的 Linux 任务。
+
+```sh
+docker build --target verify --tag opendeck-verify .
+docker run --rm --init --network none --cap-drop ALL opendeck-verify
+```
+
+构建时需要拉取基础镜像与锁定依赖，构建上下文按 [允许列表](../.dockerignore) 传入。运行测试时用普通用户、容器内回环和临时目录，不挂载主机目录，不对外映射端口。`verify` 镜像包含 Node 测试驱动。CI 还构建 `runtime` 镜像，在只读根文件系统和可写的临时目录中检查独立启动及守护进程生命周期。完整命令见 [checks.yml](../.github/workflows/checks.yml)。
+
+容器能验证 Linux 构建、文件 API、Bash、Unix Socket、进程关系及重连。它无法替代 macOS 或 Windows 原生测试，也无法覆盖真实 SSH 登录策略、GPU 服务器、共享盘缓存和浏览器编解码器。
+
+## 首次交付的实测范围
+
+本机为 Apple Silicon、macOS 27.3。使用已登录 Chrome、临时项目和独立状态目录。未使用用户已有的 Agent、真实数据集或远端存储凭据。
+
+| 场景 | 检查及结果 |
+| --- | --- |
+| 工作台 | 桌面 1680 × 969 下检查文件树、多标签、数据表、字段和真实 Zsh。缩窄到 390 × 844 后只显示主内容，恢复宽度后两侧面板和原记录恢复。用路径搜索直接打开 CSV 后回到原记录 |
+| 文档与编辑 | Markdown 表格、相对图片与 Mermaid 渲染成功。CSV 核对两行，单页 PDF 显示文字，HTML 沙盒阻止测试脚本。修改 Python 文件并保存、重新打开。接口验证旧版本保存返回 409，含空格路径与 Git HEAD 差异符合预期 |
+| 数据与媒体 | 从第 3 条样本打开相对图片，缩放后返回仍选中第 3 条。全文搜索命中第 1 条，关闭筛选恢复第 3 条。在 1,203 行样本上跳至第 1,010 行，指定标签命中 601 行。另用 8 秒 MP4 实测播放、暂停，3 秒静音 WAV 播放到结尾 |
+| 大文件接口 | 1 GiB 稀疏文件从第 1,073,741,800 字节起请求，返回 HTTP 206 和 24 字节，越界返回 416。后台数据扫描期间仍可请求媒体并取消扫描 |
+| JSONL | 1,400 行已知分布中嵌套字段命中 280 行。验证跨缓冲区中文、CRLF、坏行、9 MiB 长行、末行无换行、跳转、抽样和旧游标拒绝。覆盖 gzip、Zstandard，以及本机模拟的 HTTP Range、顺序流、对象换版和 404 |
+| 目录与访问 | 409 项目录分三页，无重复、遗漏或跨项目游标复用。验证认证、过期、注销、Host、HTTP 与 WebSocket 来源、目录穿越、越界符号链接和对象清单位置 |
+| 会话 | 并发启动、两个项目的独立 shell、两个客户端移交输入控制、活跃时拒绝 retire、关闭 Web 后任务继续。重新启动后核对守护进程和 PTY 子进程 PID、输入只生效一次。模拟不兼容握手时保留原监听端点 |
+| HTTPS 与 Herdr | 回环 HTTPS 代理下 WSS、Range 与重启恢复通过。独立 Herdr 0.9.5 进入备用屏、改变尺寸、在 Web 跨构建重启后继续接收输入 |
+
+### 首屏读取对照
+
+以下是一次本机集成测试的记录。两个文件使用相同前缀，尾部由稀疏扩展生成。未预建索引，首屏均为 80 行。
+
+| 文件长度 | 解析器消耗 | HTTP 响应正文 | 本机请求耗时，四舍五入 |
+| ---: | ---: | ---: | ---: |
+| 258,760 B | 4,230 B | 10,597 B | 1 ms |
+| 8 GiB | 4,230 B | 10,601 B | 1 ms |
+
+解析器计数不含缓冲预读，响应正文包含 JSON 编码和元数据。这里记录的是回环请求，不能据此推算物理磁盘读取、冷启动、浏览器绘制、内存峰值或网络盘吞吐。完整扫描按用户操作单独触发。
+
+### Herdr 接入结论
+
+在 0.9.5 中检查 `herdr api schema --json`，能看到会话快照、Agent 列表、窗格读取、输入和按键等接口。尚未证实可以独立取得指定窗格的连续终端流并隔离多个客户端的尺寸。当前通过真实 PTY 运行完整 Herdr。Claude Code、Codex 和 OpenCode 只提供主机启动入口，未连接真实账号发起推理。

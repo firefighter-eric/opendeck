@@ -130,11 +130,18 @@ export default function Dataset({
   const [job, setJob] = useState(''),
     [progress, setProgress] = useState<Progress>(),
     [mode, setMode] = useState<'sample' | 'filter' | 'index'>()
-  const selected = pos.selected
+  const [matchLine, setMatchLine] = useState(0)
   const viewport = useRef<HTMLDivElement>(null)
   const { project, path, object } = source
   const current = pos.pages.at(-1)!
   const version = useRef(pos.version)
+  const launchId = useRef(0)
+  useEffect(
+    () => () => {
+      launchId.current++
+    },
+    [],
+  )
   const [notice, setNotice] = useState('')
   useEffect(() => {
     const c = new AbortController()
@@ -165,8 +172,15 @@ export default function Dataset({
     return () => c.abort()
   }, [current, project, path, object, refresh])
   useEffect(() => {
-    if (pos.version) persist(cache, pos)
-  }, [cache, pos])
+    if (pos.version && !busy && page && page.version === pos.version) {
+      const pages = pos.pages.slice(-128)
+      const last = pages.at(-1)
+      // Keep a byte cursor for deep jumps when an in-memory index is lost on Web restart.
+      if (last && last.line === page.rows[0]?.line && last.offset == null)
+        pages[pages.length - 1] = { ...last, offset: page.rows[0].offset }
+      persist(cache, { ...pos, pages })
+    }
+  }, [cache, pos, busy, page])
   useEffect(() => {
     if (!visible || object || !page?.version) return
     const id = setInterval(() => {
@@ -177,6 +191,11 @@ export default function Dataset({
     return () => clearInterval(id)
   }, [page?.version, project, path, object, visible])
   const results = mode && mode !== 'index' && progress?.done && !progress.cancelled && !progress.error
+  const selected = results ? matchLine : pos.selected
+  function selectRow(line: number) {
+    if (results) setMatchLine(line)
+    else setPos((p) => ({ ...p, selected: line }))
+  }
   const rows = results ? progress.rows : (page?.rows ?? [])
   const items = useMemo(() => rows.map(asFields), [rows])
   const columns = useMemo(() => {
@@ -221,7 +240,7 @@ export default function Dataset({
         if (r.done) {
           setJob('')
           if (r.error) setError(r.error)
-          if (r.rows.length) setPos((p) => ({ ...p, selected: r.rows[0].line }))
+          setMatchLine(r.rows[0]?.line ?? 0)
         } else timer = window.setTimeout(poll, 420)
       } catch (e) {
         if (!controller.signal.aborted) {
@@ -238,7 +257,12 @@ export default function Dataset({
     }
   }, [job])
   async function scan(kind: 'sample' | 'filter' | 'index') {
-    if (!page || job) return
+    if (!page || job || busy) return
+    if (kind === 'filter' && !search && !(filter && field)) {
+      setMode(undefined)
+      return
+    }
+    const ticket = ++launchId.current
     setError('')
     setMode(kind)
     setProgress(undefined)
@@ -255,12 +279,14 @@ export default function Dataset({
           sample: kind === 'sample',
         },
       )
-      setJob(id)
+      if (ticket === launchId.current) setJob(id)
+      else void api('scan', { id }, undefined, undefined, 'DELETE').catch(() => {})
     } catch (e) {
-      setError(message(e))
+      if (ticket === launchId.current) setError(message(e))
     }
   }
   function reset() {
+    launchId.current++
     version.current = undefined
     setPage(undefined)
     setProgress(undefined)
@@ -272,7 +298,7 @@ export default function Dataset({
   }
   function change(pages: Cursor[]) {
     setMode(undefined)
-    setPos({ pages, version: page?.version, selected: 0 })
+    setPos({ pages: pages.slice(-128), version: page?.version, selected: 0 })
     viewport.current?.scrollTo(0, 0)
     setRaw(false)
   }
@@ -382,9 +408,9 @@ export default function Dataset({
                   : ''}
             {progress &&
               [
-                progress.lines.toLocaleString() + ' lines',
+                progress.lines.toLocaleString() + (progress.lines === 1 ? ' line' : ' lines'),
                 bytes(progress.bytes),
-                progress.matches.toLocaleString() + ' matches',
+                progress.matches.toLocaleString() + (progress.matches === 1 ? ' match' : ' matches'),
                 progress.bad + ' invalid',
                 progress.truncated ? progress.truncated + ' oversized · excluded from filters' : '',
                 results && mode === 'filter' ? 'showing first ' + rows.length : '',
@@ -414,7 +440,7 @@ export default function Dataset({
               if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
               e.preventDefault()
               const entry = rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]
-              if (entry) setPos((p) => ({ ...p, selected: entry.line }))
+              if (entry) selectRow(entry.line)
             }}
           >
             <div className="record-head" style={grid}>
@@ -434,7 +460,7 @@ export default function Dataset({
                     className={'record-line ' + (r === row ? 'selected' : '')}
                     style={{ ...grid, transform: 'translateY(' + start + 'px)' }}
                     onClick={() => {
-                      setPos((p) => ({ ...p, selected: r.line }))
+                      selectRow(r.line)
                       setRaw(false)
                     }}
                   >
@@ -492,14 +518,14 @@ export default function Dataset({
             </span>
             <Icon
               label="Previous page"
-              disabled={busy || pos.pages.length < 2 || !!job}
+              disabled={busy || pos.pages.length < 2 || !!job || !!results}
               onClick={() => change(pos.pages.slice(0, -1))}
             >
               <ChevronLeft />
             </Icon>
             <Icon
               label="Next page"
-              disabled={busy || !page.next || !!job}
+              disabled={busy || !page.next || !!job || !!results}
               onClick={() => page.next && change([...pos.pages, page.next])}
             >
               <ChevronRight />
@@ -527,7 +553,7 @@ export default function Dataset({
                 <pre>{row.raw}</pre>
               ) : (
                 <>
-                  <Fields value={value} source={path} root={root} open={open} />
+                  <Fields value={value} source={path} root={root} open={object ? undefined : open} />
                   <RowMedia source={source} paths={previews} open={open} visible={visible} />
                 </>
               )}

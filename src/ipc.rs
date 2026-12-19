@@ -242,3 +242,30 @@ pub async fn management(dir: &Path, retire: bool) -> Result<()> {
     println!("{v}");
     Ok(())
 }
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn incompatible_version_preserves_listener() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_owned();
+        let mut listener = Listener::bind(&dir).unwrap();
+        let peer = tokio::spawn(async move {
+            for version in [PROTOCOL + 1, PROTOCOL] {
+                let mut stream = listener.accept().await.unwrap();
+                send(&mut stream, &json!({"protocol":version}))
+                    .await
+                    .unwrap();
+            }
+        });
+        assert!(
+            ensure_daemon(&dir)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Incompatible")
+        );
+        handshake(&dir).await.unwrap();
+        peer.await.unwrap();
+    }
+}

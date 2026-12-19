@@ -1,10 +1,10 @@
 # OpenDeck 协作说明
 
-先看 [README](README.md) 和 [TODO](TODO.md)，按任务查阅[产品验收](docs/product.md)、[交互设计](docs/design.md)与[系统架构](docs/architecture.md)。[项目结构](docs/project-structure.md)说明文档归属和计划中的代码位置。
+先看 [README](README.md) 和 [TODO](TODO.md)，按任务查阅[产品验收](docs/product.md)、[交互设计](docs/design.md)与[系统架构](docs/architecture.md)。[项目结构](docs/project-structure.md)说明文档归属和实际代码位置。
 
 - 已确定 Rust 后端、React + TypeScript 前端、独立 Web 服务与会话守护进程。升级或重启 Web 服务时保留正在运行的 Agent。
-- 从第一版按跨平台设计，Linux 和 macOS 都是首批运行主机，Windows 后续适配。涉及终端、进程、通信或文件系统时检查两种主机的行为，分别说明验证范围。浏览器访问和原生运行分开验收。
+- 从第一版按跨平台设计，先交付 macOS，同时用 Docker 回归 Linux，Windows 后续适配。涉及终端、进程、通信或文件系统时检查两种主机的行为，分别说明验证范围。浏览器访问和原生运行分开验收。
 - 将确认的用户行为和验收条件写入产品文档，开发任务与完成状态集中在 TODO。未确认构想留在[想法与调研](docs/ideas.md)。
 - 优先简单、职责明确的实现。控制大文件读取、缓存和后台并发，确保长任务可取消。处理异常时避免无依据的复制、阻塞或进程退出。
 - 终端和升级测试使用隔离会话，保护用户已有的 Agent 和数据。只用脱敏样本记录复现过程，避免写入凭据、终端正文和个人路径。
-- 当前只有文档。文档变更检查链接、图表与跨文档一致性。建立工程后按改动运行 Rust 格式检查、Clippy、相关测试，以及前端类型检查、构建和交互验证。交接时说明实际验证范围和未验证项。
+- 文档变更检查链接、图表与跨文档一致性。按改动运行 Rust 格式检查、Clippy、相关测试，以及前端类型检查、构建和交互验证。先构建前端再打包 Rust，复现命令见[运行指南](docs/guide.md)。交接时说明实际验证范围和未验证项。

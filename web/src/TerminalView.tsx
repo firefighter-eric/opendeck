@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { Expand, PanelBottom, PanelRight, Square, X, ShieldAlert } from 'lucide-react'
@@ -61,7 +61,7 @@ export default function TerminalView({
         magenta: '#923c91',
         cyan: '#097780',
       },
-      allowProposedApi: false,
+      allowProposedApi: true,
       allowTransparency: false,
       linkHandler: { activate: () => {}, allowNonHttpProtocols: false },
     })
@@ -87,11 +87,53 @@ export default function TerminalView({
     obs.observe(el.current)
     term.onData((data) => {
       if (!writable || connecting) return
-      for (let i = 0; i < data.length; i += 8192) send({ op: 'input', data: data.slice(i, i + 8192) })
+      for (let i = 0; i < data.length;) {
+        let end = Math.min(data.length, i + 8192)
+        // Preserve surrogate pairs when chunking pasted text.
+        if (end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--
+        send({ op: 'input', data: data.slice(i, end) })
+        i = end
+      }
+    })
+    // Link relative paths only when we have the shell's directory for that specific line.
+    // A marker follows scrollback and is discarded on terminal reset or history eviction.
+    const dirs: { marker: IMarker; base?: string }[] = []
+    term.parser.registerOscHandler(7, (raw) => {
+      if (term.buffer.active.type !== 'normal') return false
+      let base: string | undefined
+      try {
+        const u = new URL(raw)
+        if (u.protocol === 'file:') {
+          const path = decodeURIComponent(u.pathname).replace(/\/$/, '')
+          base = relative('', path + '/__cwd__', project.root)
+        }
+      } catch {
+        /* Unknown path: ask rather than reusing an older working directory. */
+      }
+      if (dirs.length >= 512) dirs.shift()?.marker.dispose()
+      dirs.push({ marker: term.registerMarker(), base })
+      return true
     })
     term.registerLinkProvider({
       provideLinks(y, callback) {
-        const text = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? ''
+        const line = term.buffer.active.getLine(y - 1)
+        if (!line) {
+          callback(undefined)
+          return
+        }
+        const source =
+          term.buffer.active.type === 'normal'
+            ? dirs.findLast((d) => d.marker.line >= 0 && d.marker.line < y)?.base
+            : undefined
+        let text = ''
+        const cells: number[] = []
+        for (let x = 0; x < line.length; x++) {
+          const cell = line.getCell(x)
+          if (!cell || cell.getWidth() === 0) continue
+          const chars = cell.getChars() || ' '
+          for (let j = 0; j < chars.length; j++) cells.push(x + 1)
+          text += chars
+        }
         const hits = Array.from(
           text.matchAll(
             /(["'])([^"'\n]+\.[A-Za-z0-9]{1,10})\1|(?:[^\s:'"<>(){}|]+\.[A-Za-z0-9]{1,10})(?=[:\s,;)}'"]|$)/gu,
@@ -102,14 +144,17 @@ export default function TerminalView({
             const path = hit[2] ?? hit[0]
             return {
               text: path,
-              range: { start: { x: hit.index! + 1, y }, end: { x: hit.index! + hit[0].length, y } },
+              range: {
+                start: { x: cells[hit.index!], y },
+                end: { x: cells[hit.index! + hit[0].length - 1], y },
+              },
               activate: () => {
-                const file = relative('', path, project.root)
+                const file = relative(source ?? '', path, project.root)
                 if (!file) {
                   setLocate(path)
                   return
                 }
-                if (!path.startsWith('/') && !/^[a-z]:/i.test(path)) {
+                if (!source && !path.startsWith('/') && !/^[a-z]:/i.test(path)) {
                   setLocate(file)
                   return
                 }
@@ -137,17 +182,19 @@ export default function TerminalView({
         setStatus(m.exit !== null ? 'Exited ' + m.exit : writable ? '' : 'Read only')
         if (m.gap) setGap(true)
         if (m.reset) {
+          dirs.length = 0
           term.reset()
           term.resize(m.size[1], m.size[0])
         }
-        if (!writable && term.cols !== m.size[1]) term.resize(m.size[1], m.size[0])
+        if (!writable && (term.cols !== m.size[1] || term.rows !== m.size[0]))
+          term.resize(m.size[1], m.size[0])
         const data = Uint8Array.from(atob(m.data), (c) => c.charCodeAt(0))
         term.write(data, () => {
           if (stopped || socket !== ws) return
           connecting = false
           if (gained && writable) {
             resize()
-            term.focus()
+            if (!document.activeElement?.matches('input,textarea,[contenteditable="true"]')) term.focus()
           }
         })
         if (m.exit !== null) alive = false

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronRight, File } from 'lucide-react'
 import { relative, isMedia, type OpenFile } from './api'
-type Context = { source: string; root: string; open: OpenFile }
+type Context = { source: string; root: string; open?: OpenFile }
 function Field({
   name,
   value,
@@ -30,8 +30,8 @@ function Field({
           {obj ? expanded ? <ChevronDown /> : <ChevronRight /> : <i />}
           <span>{name}</span>
         </button>
-        {file ? (
-          <button className="file-link" onClick={() => ctx.open(file)}>
+        {file && ctx.open ? (
+          <button className="file-link" onClick={() => ctx.open?.(file)}>
             <File />
             {String(value)}
           </button>
