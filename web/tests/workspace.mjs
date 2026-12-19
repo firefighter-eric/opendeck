@@ -629,6 +629,14 @@ try {
     await eventually(() => second.text.includes('\x1b[?1049h'), 'Herdr full screen')
     await sleep(1000)
     console.log('PASS isolated Herdr TUI')
+    const saved = join(project1, 'reference-fixture.txt')
+    second.send('input', 'echo QA_NOTE >reference-fixture.txt')
+    await sleep(500)
+    assert.equal(fs.existsSync(saved), false)
+    second.send('input', '\r')
+    await eventually(() => fs.existsSync(saved), 'explicit submit')
+    assert.equal(fs.readFileSync(saved, 'utf8').trim(), 'QA_NOTE')
+    console.log('PASS isolated Herdr input waits for explicit Enter')
   }
   second.send(
     'input',

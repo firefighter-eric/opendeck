@@ -28,6 +28,8 @@ import {
   type Source,
 } from './api'
 import { Icon, ErrorNote, Loading } from './ui'
+import { ReferenceButton } from './ReferenceDialog'
+import type { ReferenceAction } from './reference'
 import { Fields, mediaIn } from './Fields'
 import { fieldAt, columnNames, validateFilters, type Condition } from './recordTools'
 
@@ -112,6 +114,7 @@ function RowMedia({
   )
 }
 export default function Dataset({
+  reference,
   source,
   root,
   open,
@@ -119,6 +122,7 @@ export default function Dataset({
 }: {
   source: Source
   root: string
+  reference: ReferenceAction
   open?: OpenFile
   visible: boolean
 }) {
@@ -743,7 +747,9 @@ export default function Dataset({
           </div>
           {row && (
             <div className="record-detail" key={row.line}>
-              <h2>Record {row.line}</h2>
+              <h2 className="row">
+                Record {row.line} <ReferenceButton onClick={() => reference({ line: row.line })} />
+              </h2>
               <div className="modes">
                 <button aria-pressed={!raw} onClick={() => setRaw(false)}>
                   Fields

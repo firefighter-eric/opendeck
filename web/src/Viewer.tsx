@@ -25,6 +25,9 @@ import {
   type Project,
   type OpenFile,
 } from './api'
+import { ReferenceButton } from './ReferenceDialog'
+import type { ReferenceAction } from './reference'
+import type { ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { Fields } from './Fields'
 import { ErrorNote, Icon, Loading } from './ui'
 const Markdown = lazy(() => import('./Markdown'))
@@ -37,6 +40,7 @@ type Props = {
   visible: boolean
   open?: OpenFile
   dirty: (v: boolean) => void
+  reference: ReferenceAction
 }
 type Stat = { version: string; size: number }
 type Doc = Stat & { text: string; start: number; end: number; complete: boolean; editable: boolean }
@@ -143,7 +147,9 @@ function JsonDocument({
   }
 }
 
-export default function Viewer({ path, project, visible, open, dirty }: Props) {
+export default function Viewer({ path, project, visible, open, dirty, reference }: Props) {
+  const viewer = useRef<HTMLDivElement>(null)
+  const editor = useRef<ReactCodeMirrorRef>(null)
   const ext = extension(path),
     media = isMedia(path),
     pdf = ext === 'pdf',
@@ -298,7 +304,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
     }
   }
   return (
-    <div className="viewer">
+    <div className="viewer" ref={viewer}>
       <div className="tools">
         {!binary && (
           <div className="switch">
@@ -330,6 +336,19 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
             {saving ? 'Saving…' : 'Save'}
           </button>
         )}
+        <ReferenceButton
+          onClick={() => {
+            const state = editor.current?.view?.state
+            const line =
+              mode === 'Source' && state && !offset
+                ? state.doc.lineAt(state.selection.main.head).number
+                : undefined
+            const time = media
+              ? viewer.current?.querySelector<HTMLMediaElement>('video,audio')?.currentTime
+              : undefined
+            reference({ line, time })
+          }}
+        />
         <Icon label="Reload file" disabled={saving} onClick={reload}>
           <RefreshCw />
         </Icon>
@@ -377,6 +396,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
           doc &&
           (mode === 'Source' ? (
             <Editor
+              editorRef={editor}
               path={path}
               value={draft}
               readOnly={!doc.editable || saving}

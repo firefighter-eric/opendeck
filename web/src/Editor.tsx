@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import CodeMirror from '@uiw/react-codemirror'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { languages } from '@codemirror/language-data'
 import { EditorView } from '@codemirror/view'
 import { extension } from './api'
 import type { LanguageSupport } from '@codemirror/language'
 
 export default function Editor({
+  editorRef,
   path,
   value,
   change,
   readOnly,
 }: {
+  editorRef: Ref<ReactCodeMirrorRef>
   path: string
   value: string
   change: (s: string) => void
@@ -52,6 +54,7 @@ export default function Editor({
   }, [path])
   return (
     <CodeMirror
+      ref={editorRef}
       className="editor"
       value={value}
       readOnly={readOnly}
