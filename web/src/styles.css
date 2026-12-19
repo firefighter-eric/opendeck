@@ -716,8 +716,48 @@ main,
   border: 0;
   outline: none;
 }
-.filters input {
-  width: 35%;
+.filter-builder {
+  max-height: 34%;
+  flex: none;
+  padding: 8px 14px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+}
+.condition {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.condition + .condition {
+  margin-top: 6px;
+}
+.condition input,
+.record-options input {
+  flex: 1;
+  width: 0;
+}
+.record-options input[type='number'] {
+  max-width: 76px;
+}
+.condition select {
+  color: var(--ink);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px;
+}
+.condition,
+.record-options {
+  font-size: 13px;
+}
+.dataset .record-search {
+  flex: 1;
+  max-width: 315px;
+  min-width: 88px;
+}
+.dataset .record-search input {
+  width: 0;
 }
 .dataset > .tools > .icon {
   width: 43px;

@@ -495,6 +495,58 @@ try {
   assert.equal(result.matches, 280)
   assert.equal(result.lines, 1400)
   assert.ok(result.indexed)
+  assert.equal(result.pages, 3)
+  const matches = (id, page) => api('matches', { id, page })
+  const secondPage = await matches(job, 2)
+  const lastPage = await matches(job, 3)
+  assert.equal(secondPage.first, 101)
+  assert.equal(lastPage.first, 201)
+  assert.deepEqual(
+    [...result.rows, ...secondPage.rows, ...lastPage.rows].map((r) => r.line),
+    Array.from({ length: 280 }, (_, i) => i * 5 + 2),
+  )
+  assert.deepEqual((await matches(job, 1)).rows, result.rows)
+  assert.equal((await request('matches', { id: job, page: 4 })).status, 400)
+  const scanResults = async (path, params) => {
+    const source = { project, path }
+    const { version } = await api('records', source)
+    const { id } = await api('scan', {}, { ...source, version, ...params })
+    const r = await eventually(async () => {
+      const p = await api('scan', { id })
+      return p.done && p
+    }, 'filtered results')
+    assert.ok(!r.error)
+    return { ...r, id }
+  }
+  const filters = [
+    { field: 'nested.value', op: 'eq', value: '1' },
+    { field: 'id', op: 'gte', value: '500' },
+    { field: 'text', op: 'contains', value: '中文' },
+  ]
+  for (const path of ['data.jsonl.gz', 'data.jsonl.zst']) {
+    const filtered = await scanResults(path, { filters })
+    assert.equal(filtered.matches, 180)
+    assert.equal((await matches(filtered.id, 2)).rows[0].line, 1002)
+  }
+  const random = await scanResults('data.jsonl', { filters, sample: true, count: 16 })
+  assert.equal(random.matches, 180)
+  assert.equal(new Set(random.rows.map((r) => r.line)).size, 16)
+  assert.ok(random.rows.every((r) => r.line >= 502 && r.line % 5 === 2))
+  assert.equal(
+    (await request('scan', {}, { ...src, version: first.version, count: 33, sample: true })).status,
+    400,
+  )
+  write(
+    'wide.jsonl',
+    Array.from({ length: 26 }, (_, i) => JSON.stringify({ id: i, text: 'x'.repeat(100000) })).join('\n'),
+  )
+  const wide = await scanResults('wide.jsonl', { search: 'text' })
+  assert.equal(wide.pages, 3)
+  assert.equal((await matches(wide.id, 2)).first, 12)
+  assert.equal((await matches(wide.id, 3)).rows.at(-1).line, 26)
+  console.log(
+    'PASS 280 filtered matches on three pages, compound filters, compressed streams, bounded wide rows and batch sampling',
+  )
   const jumped = await api('records', { ...src, version: first.version, line: 1025 })
   assert.equal(JSON.parse(jumped.rows[0].raw).id, 1024)
   const sample = await api(
@@ -509,6 +561,7 @@ try {
   assert.equal(sampled.matches, 1400)
   assert.equal(sampled.rows.length, 1)
   write('data.jsonl', 'replaced')
+  assert.equal((await request('matches', { id: job, page: 2 })).status, 409)
   assert.equal((await request('records', { ...src, version: first.version, ...first.next })).status, 409)
   const broken = { project, path: 'broken.jsonl' }
   const a = await api('records', broken)

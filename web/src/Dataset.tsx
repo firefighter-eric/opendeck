@@ -11,6 +11,8 @@ import {
   X,
   CornerDownLeft,
   ArrowDownToLine,
+  Columns3,
+  Plus,
 } from 'lucide-react'
 import {
   api,
@@ -27,6 +29,10 @@ import {
 } from './api'
 import { Icon, ErrorNote, Loading } from './ui'
 import { Fields, mediaIn } from './Fields'
+import { fieldAt, columnNames, validateFilters, type Condition } from './recordTools'
+
+const emptyCondition: Condition = { field: '', op: 'eq', value: '' }
+type MatchPage = { page: number; first: number; rows: Row[] }
 type Row = { line: number; offset: number; raw: string; truncated: boolean; invalid: boolean }
 type Cursor = { line: number; offset?: number; skip?: boolean }
 type Page = {
@@ -42,6 +48,7 @@ type Progress = {
   lines: number
   bytes: number
   matches: number
+  pages: number
   bad: number
   truncated: number
   done: boolean
@@ -123,9 +130,18 @@ export default function Dataset({
     [busy, setBusy] = useState(false)
   const [refresh, bump] = useState(0),
     [search, find] = useState(''),
-    [field, setField] = useState(''),
-    [equals, setEquals] = useState('')
-  const [filter, toggle] = useState(false),
+    [conditions, setConditions] = useState<Condition[]>([emptyCondition])
+  const columnKey = cache && 'columns.' + cache
+  const [custom, setCustom] = useState<string[]>(() => load(columnKey, []))
+  const [columnInput, setColumnInput] = useState(custom.join(', '))
+  const [panel, showPanel] = useState<'columns' | 'filter' | 'sample'>()
+  const [sampleCount, setSampleCount] = useState('10')
+  const [applied, setApplied] = useState('')
+  const [resultId, setResultId] = useState('')
+  const [slice, setSlice] = useState<MatchPage>()
+  const [paging, setPaging] = useState(false)
+  const pageRequest = useRef<AbortController | null>(null)
+  const [launching, setLaunching] = useState(false),
     [go, setGo] = useState('')
   const [job, setJob] = useState(''),
     [progress, setProgress] = useState<Progress>(),
@@ -139,6 +155,7 @@ export default function Dataset({
   useEffect(
     () => () => {
       launchId.current++
+      pageRequest.current?.abort()
     },
     [],
   )
@@ -196,16 +213,50 @@ export default function Dataset({
     if (results) setMatchLine(line)
     else setPos((p) => ({ ...p, selected: line }))
   }
-  const rows = results ? progress.rows : (page?.rows ?? [])
+  const rows = results ? (slice?.rows ?? progress.rows) : (page?.rows ?? [])
+  const filtered = results && mode === 'filter'
+  const pageNumber = slice?.page ?? 1
+  const locked = !!job || launching || paging || busy
+  const constraints = conditions
+    .filter((c) => c.field.trim() || c.value || c.op !== 'eq')
+    .map((c) => ({ ...c, field: c.field.trim() }))
+  const signature = JSON.stringify([search, constraints])
+  async function turn(n: number) {
+    if (!filtered || locked || n < 1 || n > progress.pages) return
+    pageRequest.current?.abort()
+    const c = new AbortController()
+    pageRequest.current = c
+    setPaging(true)
+    setError('')
+    try {
+      const data = await api<MatchPage>('matches', { id: resultId, page: n }, undefined, c.signal)
+      if (c.signal.aborted) return
+      setSlice(data)
+      setMatchLine(data.rows[0]?.line ?? 0)
+      setRaw(false)
+      viewport.current?.scrollTo(0, 0)
+    } catch (e) {
+      if (!c.signal.aborted) setError(message(e))
+    } finally {
+      if (pageRequest.current === c) setPaging(false)
+    }
+  }
+  function exitResults() {
+    pageRequest.current?.abort()
+    setPaging(false)
+    setSlice(undefined)
+    setMode(undefined)
+  }
   const items = useMemo(() => rows.map(asFields), [rows])
   const columns = useMemo(() => {
+    if (custom.length) return custom
     const keys = Array.from(new Set(items.slice(0, 20).flatMap((o) => Object.keys(o))))
     const small = keys.filter((k) => items.some((o) => typeof o[k] !== 'object' && o[k] != null))
     const common = small.filter(
       (k) => items.filter((o) => o[k] !== undefined).length >= Math.min(2, items.length),
     )
     return (common.length >= 2 ? common : small.length ? small : keys).slice(0, 4)
-  }, [items])
+  }, [items, custom])
   const widths = columns
     .map((k) =>
       /^(id|index|split|type|label|score|status)$/i.test(k) && columns.length > 1
@@ -243,6 +294,7 @@ export default function Dataset({
         if (r.done) {
           setJob('')
           if (r.error) setError(r.error)
+          setResultId(job)
           setMatchLine(r.rows[0]?.line ?? 0)
         } else timer = window.setTimeout(poll, 420)
       } catch (e) {
@@ -260,11 +312,17 @@ export default function Dataset({
     }
   }, [job])
   async function scan(kind: 'sample' | 'filter' | 'index') {
-    if (!page || job || busy) return
-    if (kind === 'filter' && !search && !(filter && field)) {
-      setMode(undefined)
+    if (!page || locked) return
+    if (kind === 'filter' && !search && !constraints.length) {
+      exitResults()
       return
     }
+    const issue = kind === 'index' ? '' : validateFilters(constraints)
+    if (issue) return setError(issue)
+    setApplied(signature)
+    setLaunching(true)
+    setSlice(undefined)
+    showPanel(undefined)
     const ticket = ++launchId.current
     setError('')
     setMode(kind)
@@ -277,15 +335,20 @@ export default function Dataset({
           ...source,
           version: page.version,
           search: kind === 'index' ? '' : search,
-          field: kind === 'index' || !filter ? '' : field,
-          equals,
+          filters: kind === 'index' ? [] : constraints,
+          count: kind === 'sample' ? Number(sampleCount) : undefined,
           sample: kind === 'sample',
         },
       )
       if (ticket === launchId.current) setJob(id)
       else void api('scan', { id }, undefined, undefined, 'DELETE').catch(() => {})
     } catch (e) {
-      if (ticket === launchId.current) setError(message(e))
+      if (ticket === launchId.current) {
+        setMode(undefined)
+        setError(message(e))
+      }
+    } finally {
+      if (ticket === launchId.current) setLaunching(false)
     }
   }
   function reset() {
@@ -293,14 +356,15 @@ export default function Dataset({
     version.current = undefined
     setPage(undefined)
     setProgress(undefined)
-    setMode(undefined)
+    setLaunching(false)
+    exitResults()
     setPos(first)
     setJob('')
     setNotice('')
     bump((v) => v + 1)
   }
   function change(pages: Cursor[]) {
-    setMode(undefined)
+    exitResults()
     setPos({ pages: pages.slice(-128), version: page?.version, selected: 0 })
     viewport.current?.scrollTo(0, 0)
     setRaw(false)
@@ -313,8 +377,9 @@ export default function Dataset({
       setError('Enter a valid physical line number.')
       return
     }
+    if (locked) return
     if (page?.rows.some((r) => r.line === n)) {
-      setMode(undefined)
+      exitResults()
       setPos((p) => ({ ...p, selected: n }))
       return
     }
@@ -339,7 +404,7 @@ export default function Dataset({
           <input
             aria-label="Search records"
             type="search"
-            placeholder="Search records"
+            placeholder="Search"
             value={search}
             onChange={(e) => find(e.target.value)}
           />
@@ -349,17 +414,29 @@ export default function Dataset({
             </Icon>
           )}
         </form>
-        <Icon label="Filter by field" aria-pressed={filter} onClick={() => toggle(!filter)}>
+        <Icon
+          label="Choose columns"
+          aria-pressed={panel === 'columns' || !!custom.length}
+          onClick={() => showPanel(panel === 'columns' ? undefined : 'columns')}
+        >
+          <Columns3 />
+        </Icon>
+        <Icon
+          label="Filter by field"
+          aria-pressed={panel === 'filter' || !!constraints.length}
+          onClick={() => showPanel(panel === 'filter' ? undefined : 'filter')}
+        >
           <Filter />
         </Icon>
         <Icon
-          label="Sample one matching record"
-          disabled={!!job || !page}
-          onClick={() => scan('sample')}
+          label="Random sample"
+          aria-pressed={panel === 'sample'}
+          disabled={locked || !page}
+          onClick={() => showPanel(panel === 'sample' ? undefined : 'sample')}
         >
           <Dices />
         </Icon>
-        <Icon label="Index & statistics" disabled={!!job || !page} onClick={() => scan('index')}>
+        <Icon label="Index & statistics" disabled={locked || !page} onClick={() => scan('index')}>
           <ChartColumn />
         </Icon>
         <div className="flex" />
@@ -367,30 +444,142 @@ export default function Dataset({
           <RefreshCw />
         </Icon>
       </div>
-      {filter && (
+      {panel === 'columns' && (
         <form
-          className="tools filters"
+          className="tools record-options"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const names = columnNames(columnInput)
+            if (names.length > 12) return setError('Choose up to 12 columns.')
+            setCustom(names)
+            persist(columnKey, names)
+            setColumnInput(names.join(', '))
+            setError('')
+            showPanel(undefined)
+          }}
+        >
+          <input
+            aria-label="Column paths"
+            placeholder="id, meta.label, messages.0.content"
+            value={columnInput}
+            maxLength={1024}
+            onChange={(e) => setColumnInput(e.target.value)}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setColumnInput('')
+              setCustom([])
+              persist(columnKey, [])
+              showPanel(undefined)
+              setError('')
+            }}
+          >
+            Auto
+          </button>
+          <button className="primary">Apply</button>
+        </form>
+      )}
+      {panel === 'sample' && (
+        <form
+          className="tools record-options"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void scan('sample')
+          }}
+        >
+          <input
+            type="number"
+            aria-label="Sample size"
+            min="1"
+            max="32"
+            required
+            value={sampleCount}
+            onChange={(e) => setSampleCount(e.target.value)}
+          />
+          <span>{search || constraints.length ? 'from matching rows' : 'from all rows'}</span>
+          <button disabled={locked} className="primary">
+            Sample
+          </button>
+        </form>
+      )}
+      {panel === 'filter' && (
+        <form
+          className="filter-builder"
           onSubmit={(e) => {
             e.preventDefault()
             void scan('filter')
           }}
         >
-          <input
-            placeholder="Field · e.g. meta.label"
-            aria-label="Field"
-            value={field}
-            onChange={(e) => setField(e.target.value)}
-          />
-          =
-          <input
-            placeholder="Value"
-            aria-label="Value"
-            value={equals}
-            onChange={(e) => setEquals(e.target.value)}
-          />
-          <button className="primary" disabled={!!job}>
-            Apply
-          </button>
+          {conditions.map((c, i) => {
+            const update = (patch: Partial<Condition>) =>
+              setConditions(conditions.map((v, j) => (i === j ? { ...v, ...patch } : v)))
+            return (
+              <div className="condition" key={i}>
+                <input
+                  placeholder="Field · meta.label"
+                  aria-label={'Field ' + (i + 1)}
+                  value={c.field}
+                  onChange={(e) => update({ field: e.target.value })}
+                />
+                <select
+                  aria-label={'Operator ' + (i + 1)}
+                  value={c.op}
+                  onChange={(e) => update({ op: e.target.value })}
+                >
+                  <option value="eq">=</option>
+                  <option value="ne">≠</option>
+                  <option value="contains">contains</option>
+                  <option value="gt">&gt;</option>
+                  <option value="gte">≥</option>
+                  <option value="lt">&lt;</option>
+                  <option value="lte">≤</option>
+                </select>
+                <input
+                  placeholder="Value"
+                  aria-label={'Value ' + (i + 1)}
+                  value={c.value}
+                  onChange={(e) => update({ value: e.target.value })}
+                />
+                <Icon
+                  label={'Remove condition ' + (i + 1)}
+                  onClick={() =>
+                    setConditions(
+                      conditions.length === 1 ? [emptyCondition] : conditions.filter((_, j) => j !== i),
+                    )
+                  }
+                >
+                  <X />
+                </Icon>
+              </div>
+            )
+          })}
+          <div className="condition">
+            <button
+              type="button"
+              disabled={conditions.length >= 8}
+              onClick={() => setConditions([...conditions, emptyCondition])}
+            >
+              <Plus /> And
+            </button>
+            <div className="flex" />
+            <button
+              type="button"
+              onClick={() => {
+                setConditions([emptyCondition])
+                find('')
+                exitResults()
+                setError('')
+                showPanel(undefined)
+              }}
+              disabled={locked}
+            >
+              Clear
+            </button>
+            <button className="primary" disabled={locked}>
+              Apply
+            </button>
+          </div>
         </form>
       )}
       {error && <ErrorNote text={error} close={() => setError('')} retry={reset} />}
@@ -398,11 +587,11 @@ export default function Dataset({
       {page?.sequential && (
         <div className="note">Sequential stream · jumping or paging may reread earlier bytes.</div>
       )}
-      {(job || (progress && mode)) && (
+      {(launching || job || (progress && mode)) && (
         <div className="note">
           <span>
             {mode === 'sample' ? 'Random sample' : mode === 'filter' ? 'Search' : 'Index'} ·{' '}
-            {job
+            {job || launching
               ? 'Scanning… '
               : progress?.cancelled
                 ? 'Cancelled · '
@@ -416,7 +605,8 @@ export default function Dataset({
                 progress.matches.toLocaleString() + (progress.matches === 1 ? ' match' : ' matches'),
                 progress.bad + ' invalid',
                 progress.truncated ? progress.truncated + ' oversized · excluded from filters' : '',
-                results && mode === 'filter' ? 'showing first ' + rows.length : '',
+                results && mode === 'sample' ? rows.length + ' sampled' : '',
+                results && applied !== signature ? 'Filters edited · showing previous results' : '',
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -426,7 +616,7 @@ export default function Dataset({
               Cancel
             </button>
           ) : (
-            <Icon label="Back to page" onClick={() => setMode(undefined)}>
+            <Icon label="Back to page" disabled={launching} onClick={exitResults}>
               <X />
             </Icon>
           )}
@@ -474,7 +664,7 @@ export default function Dataset({
                           ? 'Invalid JSON'
                           : !j && r.truncated
                             ? 'Large record'
-                            : compact(items[i][k])}
+                            : compact(fieldAt(items[i], k))}
                       </span>
                     ))}
                   </button>
@@ -492,44 +682,61 @@ export default function Dataset({
             )}
           </div>
           <div className="pager">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                run(go)
-              }}
-            >
-              <ArrowDownToLine />
-              <input
-                type="number"
-                min={1}
-                aria-label="Jump to line"
-                value={go}
-                placeholder="Go to line"
-                onChange={(e) => setGo(e.target.value)}
-              />
-            </form>
+            {filtered ? (
+              <span>
+                Page {pageNumber} / {progress.pages || 1}
+              </span>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  run(go)
+                }}
+              >
+                <ArrowDownToLine />
+                <input
+                  type="number"
+                  min={1}
+                  aria-label="Jump to line"
+                  value={go}
+                  placeholder="Go to line"
+                  onChange={(e) => setGo(e.target.value)}
+                />
+              </form>
+            )}
             <span className="flex" />
-            <span title={bytes(page.read) + ' read'}>
-              {busy
+            {paging && <button onClick={() => pageRequest.current?.abort()}>Cancel</button>}
+            <span>
+              {busy || paging
                 ? 'Loading…'
-                : rows.length
-                  ? rows[0].line +
+                : filtered && rows.length
+                  ? (slice?.first ?? 1) +
                     '–' +
-                    rows.at(-1)?.line +
-                    (total != null ? ' of ' + total : ' · ' + bytes(page.read) + ' read')
-                  : ''}
+                    ((slice?.first ?? 1) + rows.length - 1) +
+                    ' of ' +
+                    progress.matches
+                  : results
+                    ? rows.length + ' records'
+                    : rows.length
+                      ? rows[0].line +
+                        '–' +
+                        rows.at(-1)?.line +
+                        (total != null ? ' of ' + total : ' · ' + bytes(page.read) + ' read')
+                      : ''}
             </span>
             <Icon
               label="Previous page"
-              disabled={busy || pos.pages.length < 2 || !!job || !!results}
-              onClick={() => change(pos.pages.slice(0, -1))}
+              disabled={locked || (filtered ? pageNumber <= 1 : pos.pages.length < 2 || !!results)}
+              onClick={() => (filtered ? turn(pageNumber - 1) : change(pos.pages.slice(0, -1)))}
             >
               <ChevronLeft />
             </Icon>
             <Icon
               label="Next page"
-              disabled={busy || !page.next || !!job || !!results}
-              onClick={() => page.next && change([...pos.pages, page.next])}
+              disabled={locked || (filtered ? pageNumber >= progress.pages : !page.next || !!results)}
+              onClick={() =>
+                filtered ? turn(pageNumber + 1) : page.next && change([...pos.pages, page.next])
+              }
             >
               <ChevronRight />
             </Icon>
