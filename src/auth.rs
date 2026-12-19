@@ -79,6 +79,9 @@ impl Auth {
     fn name(&self) -> String {
         format!("od_{}", &self.scope[..16])
     }
+    pub fn history_path(&self) -> PathBuf {
+        self.dir.join(format!("workspaces-{}.json", self.scope))
+    }
     fn file(&self, h: &HeaderMap) -> Option<PathBuf> {
         let token = cookie(h, &self.name())?;
         if !valid(token, 32) {

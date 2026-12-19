@@ -19,6 +19,10 @@ cargo build --locked --release
 
 用 Chrome 打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，在同一主机的另一个终端运行 `./target/release/opendeck approve CODE`，将 `CODE` 换成自己浏览器显示的配对码。如果使用 CI 中的 macOS 压缩包，解压后直接运行 `./opendeck serve /path/to/project` 和 `./opendeck approve CODE`。
 
+配对后，在左上角的项目菜单中选择 **Open Folder…**，浏览运行 OpenDeck 的主机目录或输入 `~/projects`。用 **Manage Workspaces…** 搜索、切换或移除工作区。
+
+在 Shell 输出中，按住 **⌘**（Mac）或 **Ctrl**（Linux、Windows）并单击路径，直接打开文件或定位目录。项目外文件在原工作区只读预览。[操作说明](docs/guide.md#目录与工作区)
+
 终端拥有启动用户的系统权限。只授权自己的浏览器，用普通账号打开可信项目。详见[运行与升级指南](docs/guide.md)和[验证记录](docs/verification.md)。
 
 ## 一天里的三个场景

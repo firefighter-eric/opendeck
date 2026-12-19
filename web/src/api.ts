@@ -1,4 +1,4 @@
-export type Project = { id: string; root: string; name: string }
+export type Project = { id: string; root: string; name: string; opened: boolean }
 export type Info = { projects: Project[]; platform: string; version: string; objects: string[] }
 export type TerminalSession = {
   id: string
@@ -12,7 +12,7 @@ export type TerminalSession = {
   exit: number | null
 }
 export type Place = 'right' | 'bottom' | 'main'
-export type OpenFile = (path: string, object?: boolean) => void
+export type OpenFile = (path: string, object?: boolean, preview?: Project) => void
 export type Source = { project: string; path: string; object?: boolean }
 type Query = Record<string, string | boolean | number | null | undefined>
 export class ApiError extends Error {
@@ -97,7 +97,8 @@ export function relative(source: string, ref: string, root?: string) {
   }
   return parts.join('/') || undefined
 }
-export function load<T>(k: string, def: T): T {
+export function load<T>(k: string | null, def: T): T {
+  if (k === null) return def
   try {
     const value = localStorage.getItem('od.1.' + k)
     return value === null ? def : JSON.parse(value)
@@ -105,7 +106,8 @@ export function load<T>(k: string, def: T): T {
     return def
   }
 }
-export function persist(k: string, v: unknown) {
+export function persist(k: string | null, v: unknown) {
+  if (k === null) return
   try {
     localStorage.setItem('od.1.' + k, JSON.stringify(v))
   } catch {
@@ -124,4 +126,15 @@ export function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (v) =>
     v.toString(16).padStart(2, '0'),
   ).join('')
+}
+
+export type WorkspaceAction = { op: 'open'; path: string } | { op: 'select' | 'remove'; id: string }
+
+export function updateWorkspaces(action: WorkspaceAction, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(12000)
+  return api<Project[]>('workspaces', {}, action, signal ? AbortSignal.any([signal, timeout]) : timeout)
+}
+
+export function activeProject(projects: Project[], id: string) {
+  return projects.find((p) => p.id === id && p.opened) ?? projects.find((p) => p.opened)
 }

@@ -1,9 +1,21 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Check, Copy, ArrowRight } from 'lucide-react'
-import { api, nonce, load, persist, message, ApiError, type Info } from './api'
+import {
+  api,
+  nonce,
+  load,
+  persist,
+  message,
+  ApiError,
+  activeProject,
+  updateWorkspaces,
+  type Project,
+  type Info,
+} from './api'
 import { Brand, Icon, ErrorNote, Loading } from './ui'
 import Workspace from './Workspace'
+import { EmptyWorkspace } from './WorkspacePicker'
 import './styles.css'
 
 function Pair({ ready }: { ready: () => void }) {
@@ -81,8 +93,10 @@ function Pair({ ready }: { ready: () => void }) {
   )
 }
 function App() {
-  const [info, setInfo] = useState<Info>(),
-    [project, setProject] = useState(() => load('project', ''))
+  const [initial] = useState(() => load('project', ''))
+  const [info, setInfo] = useState<Info>()
+  const [project, setProject] = useState(initial)
+  const [notice, setNotice] = useState('')
   const [pair, setPair] = useState(false),
     [error, setError] = useState('')
   useEffect(() => {
@@ -90,30 +104,51 @@ function App() {
       setPair(true)
     }
     window.addEventListener('unpaired', login)
-    api<Info>('info')
-      .then(setInfo)
-      .catch((e) => {
-        if (!(e instanceof ApiError && e.status === 401)) setError(message(e))
+    const abort = new AbortController()
+    api<Info>('info', {}, undefined, abort.signal)
+      .then(async (value) => {
+        const last = value.projects.find((p) => p.id === initial)
+        if (last && !last.opened) {
+          try {
+            value.projects = await updateWorkspaces({ op: 'select', id: last.id }, abort.signal)
+          } catch (e) {
+            if (!abort.signal.aborted) setNotice('Could not restore ' + last.name + '. ' + message(e))
+          }
+        }
+        if (!abort.signal.aborted) setInfo(value)
       })
-    return () => window.removeEventListener('unpaired', login)
-  }, [])
+      .catch((e) => {
+        if (!abort.signal.aborted && !(e instanceof ApiError && e.status === 401)) setError(message(e))
+      })
+    return () => {
+      abort.abort()
+      window.removeEventListener('unpaired', login)
+    }
+  }, [initial])
   if (error) return <ErrorNote text={error} retry={() => location.reload()} />
   if (!info && !pair) return <Loading />
-  const chosen = info?.projects.find((p) => p.id === project) ?? info?.projects[0]
+  const chosen = info && activeProject(info.projects, project)
+  const choose = (projects: Project[], id: string) => {
+    const next = activeProject(projects, id)?.id ?? ''
+    persist('project', next)
+    setProject(next)
+    setInfo((prev) => prev && { ...prev, projects })
+    setNotice('')
+  }
+  const logout = () => api('logout', {}, {}).finally(() => location.reload())
   return (
     <>
-      {info && chosen && (
-        <Workspace
-          key={chosen.id}
-          info={info}
-          project={chosen}
-          choose={(id) => {
-            persist('project', id)
-            setProject(id)
-          }}
-          logout={() => api('logout', {}, {}).finally(() => location.reload())}
-        />
+      {notice && (
+        <div className="restore-note">
+          <ErrorNote text={notice} close={() => setNotice('')} />
+        </div>
       )}
+      {info &&
+        (chosen ? (
+          <Workspace key={chosen.id} info={info} project={chosen} choose={choose} logout={logout} />
+        ) : (
+          <EmptyWorkspace projects={info.projects} choose={choose} logout={logout} />
+        ))}
       {pair && <Pair ready={connected} />}
     </>
   )

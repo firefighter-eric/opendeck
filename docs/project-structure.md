@@ -26,7 +26,9 @@
 opendeck/
 ├── Cargo.toml / Cargo.lock / build.rs
 ├── src/
-│   ├── main.rs             CLI、监听、项目注册、静态资源和路由
+│   ├── main.rs             CLI、监听、静态资源和路由
+│   ├── workspaces.rs       主机目录选择、项目注册和工作区历史
+│   ├── links.rs            终端文件定位与临时只读预览
 │   ├── auth.rs             配对、来源和登录会话
 │   ├── files.rs            目录游标、文件句柄、保存、Git 和 Range
 │   ├── data.rs             JSONL 读取、解压、HTTP 对象、筛选与索引
@@ -37,7 +39,8 @@ opendeck/
 │   │   ├── main.tsx / Workspace.tsx / Explorer.tsx
 │   │   ├── Dataset.tsx / Fields.tsx
 │   │   ├── Viewer.tsx / Editor.tsx / Markdown.tsx / Pdf.tsx / Spreadsheet.tsx
-│   │   ├── TerminalView.tsx
+│   │   ├── WorkspacePicker.tsx / workspaces.css
+│   │   ├── TerminalView.tsx / TerminalFile.tsx / terminalLinks.ts
 │   │   └── api.ts / ui.tsx / styles.css
 │   └── tests/              可执行文件端到端验证、临时 HTTPS 反向代理
 ├── Dockerfile              Linux 构建、隔离测试和独立运行镜像

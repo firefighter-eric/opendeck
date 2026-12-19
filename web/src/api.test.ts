@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { relative, isDataset, isMedia, url } from './api'
+import { activeProject, relative, isDataset, isMedia, url } from './api'
 import { mediaIn } from './Fields'
 describe('project links', () => {
   it('resolves a relative path from the source document', () => {
@@ -30,5 +30,20 @@ describe('project links', () => {
     expect(isDataset('a.jsonl.zst')).toBe(true)
     expect(isDataset('dataset.json')).toBe(false)
     expect(url('raw', { path: 'a & b.jpg', offset: undefined })).toBe('/api/raw?path=a+%26+b.jpg')
+  })
+})
+
+describe('workspace selection', () => {
+  const a = { id: '1', root: '/a/output', name: 'output', opened: true }
+  const b = { id: '2', root: '/b/output', name: 'output', opened: true }
+  it('distinguishes duplicate folder names by id and falls back after removal', () => {
+    expect(activeProject([a, b], b.id)).toBe(b)
+    expect(activeProject([a], b.id)).toBe(a)
+  })
+  it('never uses a saved path for files or sessions before the host opens it', () => {
+    const saved = { ...a, opened: false }
+    expect(activeProject([saved, b], a.id)).toBe(b)
+    expect(activeProject([saved], a.id)).toBeUndefined()
+    expect(activeProject([], a.id)).toBeUndefined()
   })
 })

@@ -442,6 +442,12 @@ async fn ws(
     upgrade: WebSocketUpgrade,
 ) -> Api<Response> {
     a.project(&q.project)?;
+    // Obtain the shell PID from the daemon, never from the browser. A missing
+    // cwd hint must not prevent attachment to an otherwise usable session.
+    let shell = links::shell_pid(&a.state, &q.project, q.id.as_deref().unwrap_or_default())
+        .await
+        .ok()
+        .flatten();
     let stream = ipc::open(
         &a.state,
         &json!({"op":"attach","project":q.project,"id":q.id}),
@@ -450,13 +456,29 @@ async fn ws(
     .map_err(|_| Error::bad("Terminal unavailable"))?;
     Ok(upgrade
         .max_message_size(128 * 1024)
-        .on_upgrade(move |s| bridge(s, stream, a, h)))
+        .on_upgrade(move |s| bridge(s, stream, a, h, shell)))
 }
-async fn bridge(ws: WebSocket, stream: ipc::Stream, a: Shared, h: HeaderMap) {
+async fn bridge(ws: WebSocket, stream: ipc::Stream, a: Shared, h: HeaderMap, shell: Option<u32>) {
     let (mut writer, mut reader) = ws.split();
     let (mut rx, mut tx) = tokio::io::split(stream);
     let outgoing = async {
-        while let Ok(v) = ipc::receive(&mut rx).await {
+        let mut previous_dir = None;
+        while let Ok(mut v) = ipc::receive(&mut rx).await {
+            // Observe live output only. A restored screen can contain lines
+            // from many directories, so it must never inherit today's cwd.
+            if v["reset"] == true {
+                previous_dir = None;
+            } else if let Some(pid) = shell
+                && v["exit"].is_null()
+                && v["data"].as_str().is_some_and(|data| !data.is_empty())
+            {
+                let cwd =
+                    links::process_dir(pid).and_then(|p| p.into_os_string().into_string().ok());
+                if cwd != previous_dir {
+                    v["cwd"] = json!(cwd);
+                    previous_dir = cwd;
+                }
+            }
             if writer
                 .send(Message::Text(v.to_string().into()))
                 .await

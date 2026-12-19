@@ -75,7 +75,7 @@ function Markdown({
   root: string
   project: string
   text: string
-  open: OpenFile
+  open?: OpenFile
 }) {
   function resolve(link: string) {
     try {
@@ -98,7 +98,7 @@ function Markdown({
                 </a>
               )
             const file = resolve(href)
-            return file ? (
+            return file && open ? (
               <a
                 href={url('raw', { project, path: file })}
                 onClick={(e) => {
@@ -114,7 +114,7 @@ function Markdown({
           },
           img: ({ src, alt }) => {
             const file = typeof src === 'string' && resolve(src)
-            return file ? (
+            return file && open ? (
               <img
                 loading="lazy"
                 alt={alt ?? file}

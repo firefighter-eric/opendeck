@@ -35,11 +35,11 @@ type Props = {
   path: string
   project: Project
   visible: boolean
-  open: OpenFile
+  open?: OpenFile
   dirty: (v: boolean) => void
 }
 type Stat = { version: string; size: number }
-type Doc = Stat & { text: string; start: number; end: number; editable: boolean }
+type Doc = Stat & { text: string; start: number; end: number; complete: boolean; editable: boolean }
 type Mode = 'Preview' | 'Source' | 'Diff' | 'Compare'
 
 function Media({
@@ -51,7 +51,7 @@ function Media({
   src: string
   path: string
   visible: boolean
-  cache: string
+  cache: string | null
 }) {
   const [zoom, set] = useState(0),
     [error, fail] = useState('')
@@ -123,7 +123,15 @@ function Media({
     </>
   )
 }
-function JsonDocument({ text, ...ctx }: { text: string; source: string; open: OpenFile; root: string }) {
+function JsonDocument({
+  text,
+  ...ctx
+}: {
+  text: string
+  source: string
+  open?: OpenFile
+  root: string
+}) {
   try {
     return (
       <div className="json-view">
@@ -153,7 +161,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
   const [offsets, page] = useState([0]),
     [tick, refresh] = useState(0),
     [saving, setSaving] = useState(false)
-  const cache = 'position.' + project.id + '/' + path
+  const cache = open ? 'position.' + project.id + '/' + path : null
   const scroll = useRef<HTMLDivElement>(null)
   const original = useRef<Doc | undefined>(undefined)
   const offset = offsets.at(-1)!
@@ -183,7 +191,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
           setDoc(r)
           original.current = r
           edit(r.text)
-          if (!r.editable) setMode('Source')
+          if (!r.complete) setMode('Source')
         }
       })
       .catch((e) => {
@@ -294,7 +302,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
       <div className="tools">
         {!binary && (
           <div className="switch">
-            {render && doc?.editable && (
+            {render && doc?.complete && (
               <button aria-pressed={mode === 'Preview'} onClick={() => setMode('Preview')}>
                 Preview
               </button>
@@ -337,7 +345,7 @@ export default function Viewer({ path, project, visible, open, dirty }: Props) {
         </div>
       )}
       {error && <ErrorNote text={error} retry={reload} close={() => setError('')} />}
-      {doc && !doc.editable && (
+      {doc && !doc.complete && (
         <div className="note">
           <span>
             Read only · {bytes(doc.start)} – {bytes(doc.end)}
